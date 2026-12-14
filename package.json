@@ -1,0 +1,43 @@
+{
+  "name": "beeper-wechat-mcp",
+  "version": "0.5.0",
+  "description": "把 Beeper 里的微信（和其他聊天）接给 Claude、ChatGPT 等 AI 助手的 MCP 服务器，跑在 Cloudflare Workers 免费版上",
+  "license": "MIT",
+  "author": "zaidiqiu",
+  "homepage": "https://github.com/zaidiqiu/beeper-wechat-mcp",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zaidiqiu/beeper-wechat-mcp.git"
+  },
+  "bugs": "https://github.com/zaidiqiu/beeper-wechat-mcp/issues",
+  "type": "module",
+  "private": true,
+  "keywords": ["mcp", "wechat", "beeper", "matrix", "cloudflare-workers", "claude", "chatgpt"],
+  "scripts": {
+    "deploy": "wrangler deploy",
+    "setup": "node scripts/deploy.mjs",
+    "dev": "wrangler dev",
+    "build:worker": "node scripts/build-worker.mjs",
+    "test": "node --test test/unit.test.js test/olm.test.js test/events.test.js test/speed.test.js && node test/e2e.mjs && node scripts/build-worker.mjs && MODE=dist node test/e2e.mjs"
+  },
+  "cloudflare": {
+    "bindings": {
+      "CLAIM_CODE": {
+        "description": "一次性认领码：第一次打开设置页时用。至少 12 位，只用字母、数字、- 或 _，换成你自己想的随机字符。"
+      },
+      "DB": {
+        "description": "存登录状态、密钥和设置的 D1 数据库，自动创建。"
+      },
+      "REALTIME": {
+        "description": "即时通知用的 Durable Object，自动创建。"
+      }
+    }
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "devDependencies": {
+    "@matrix-org/olm": "3.2.15",
+    "wrangler": "^4.173.1"
+  }
+}

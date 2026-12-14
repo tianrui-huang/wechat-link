@@ -1,0 +1,30 @@
+# 部署配置：`npx wrangler deploy`、`npm run setup` 和 “Deploy to Cloudflare” 按钮都用它。
+# 不用填任何 ID：D1 数据库在第一次部署时自动创建并绑定（需要 wrangler 4.45 以上）。
+name = "beeper-wechat-mcp"
+main = "src/worker.js"
+compatibility_date = "2026-11-01"
+workers_dev = true
+
+# 所有登录状态、密钥和设置都存在这个数据库里。
+[[d1_databases]]
+binding = "DB"
+database_name = "beeper-wechat-mcp"
+
+# 即时通知：一个常驻的 Durable Object 长轮询 Beeper，有新消息几秒内推给订阅的助手。
+# 免费版可用（SQLite 类型）。没有助手订阅时它自己停下。
+[[durable_objects.bindings]]
+name = "REALTIME"
+class_name = "RealtimeSync"
+
+[[migrations]]
+tag = "realtime-v1"
+new_sqlite_classes = ["RealtimeSync"]
+
+# 每分钟一次：看门狗（即时通知没在跑时自己同步一次，并重发失败的通知）。
+[triggers]
+crons = ["* * * * *"]
+
+# 密钥不要写在这里。CLAIM_CODE 用下面任一方式设置：
+#   - Deploy to Cloudflare 按钮会按 .dev.vars.example 提示你填
+#   - npm run setup 会自动生成并设置
+#   - 手动：npx wrangler secret put CLAIM_CODE
