@@ -134,24 +134,28 @@ npm run setup
 
 打开 ChatGPT 的插件页面，点加号，选 **Add custom MCP server**，Server URL 填插件地址，认证选 **No authentication**，确认风险提示后创建并安装。具体菜单名称以 ChatGPT 当前界面为准；有的账号要先在设置里打开开发者模式。ChatGPT 默认会在每次“写”操作（如发消息）前让你确认。
 
-### 其他助手和新消息通知
+### 其他助手
 
 任何支持远程 MCP（Streamable HTTP）的客户端都能用同一个地址。支持自定义请求头的客户端，也可以用 `https://<你的地址>/mcp` 加 `Authorization: Bearer <口令>`。
 
-想让助手“有人发消息就自动处理”，助手需要支持 MCP Events：
+## 让助手订阅新消息
+
+接入插件并确认能读取微信消息后，把下面这段发给助手。当前客户端和会话需要支持 [MCP Events](https://developers.openai.com/plugins/build/mcp-events)；能调用 `get_messages` 并不代表能订阅。
+
+```text
+请使用你所在平台的原生 MCP Events 机制，订阅 Beeper WeChat MCP 插件的 wechat.message.received 事件（events/subscribe）。用平台生成的 Webhook 回调地址和签名密钥，不要自行填写，也不要用轮询代替。订阅默认 7 天到期；以接口返回的 refreshBefore 为准，在平台支持的情况下于到期前自动续订。如果当前会话不支持订阅或续订，请说明限制；订阅成功后告诉我有效期。
+收到通知时，如果 text_status 是 "ok"，直接用通知里的 text、sender 和 context 理解对话并按我的规则处理，不要再调用 get_messages。
+只有 text_status 是 "undecryptable" 或 "omitted" 时，才用 get_messages 读取对应聊天，按通知里的 message_id 找到这条消息。
+如果我的规则允许发送回复，且需要引用对方那条消息，把通知里的 message_id 作为 reply_to。
+```
+
+### 新消息通知
+
 
 - 插件提供两个事件：`message.received`（所有开启的网络，可按 `network` 或 `chat_id` 过滤）和 `wechat.message.received`（只有微信）。
 - 助手调用 `events/subscribe`，交给插件一个回调地址和以 `whsec_` 开头的签名密钥。插件先发一次验证请求，之后每条新消息都签名后 POST 过去。失败会按 1、2、4… 分钟重试最多 8 次；返回 410 表示助手不要了，插件就删除订阅。订阅默认 7 天到期，助手应在到期前续订。
 - 通知内容：`chat_id`、`chat_name`、`message_id`、`network`、`timestamp`、`sender`、`sender_id`、`text`、`text_status`、`context`（前几句，最多 10 句）。
 - 你自己发的消息、表情回应、编辑和桥机器人的提示不会触发通知。
-
-给助手的订阅提示可以这样写：
-
-```
-收到新消息通知时，如果 text_status 是 "ok"，直接用通知里的 text、sender 和 context 理解对话并回复，不要再调用 get_messages。
-只有 text_status 是 "undecryptable" 或 "omitted" 时，才用 get_messages 读这个聊天。
-需要引用对方那条消息时，把通知里的 message_id 作为 reply_to。
-```
 
 ## 即时通知和免费额度
 
