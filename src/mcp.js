@@ -211,7 +211,7 @@ async function handleOne(core, msg) {
       return result(id, {
         protocolVersion: v,
         capabilities: { tools: { listChanged: false }, events: {} },
-        serverInfo: { name: "beeper-wechat-mcp", title: "Beeper chats (WeChat and more)", version: "0.5.0" },
+        serverInfo: { name: "wechat-link", title: "wechat-link (Beeper chats)", version: "0.5.0" },
         instructions:
           "Access to the user's chats bridged through Beeper (WeChat by default; the owner picks networks on the setup page): list, read, search and open attachments; send text and files, react, unsend and mark as read. New incoming messages are offered as the event message.received (and wechat.message.received) with webhook delivery.",
       });

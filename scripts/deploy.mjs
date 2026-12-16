@@ -10,8 +10,8 @@ import { fileURLToPath } from "node:url";
 import path from "node:path";
 
 process.chdir(path.join(path.dirname(fileURLToPath(import.meta.url)), ".."));
-const WORKER = process.argv[2] || "beeper-wechat-mcp";
-const DB_NAME = process.argv[3] || "beeper-wechat-mcp";
+const WORKER = process.argv[2] || "wechat-link";
+const DB_NAME = process.argv[3] || "wechat-link";
 const CONFIG = ".deploy.wrangler.toml";
 const env = { ...process.env, WRANGLER_SEND_METRICS: "false" };
 const win = process.platform === "win32";

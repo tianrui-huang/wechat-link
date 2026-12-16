@@ -1,15 +1,15 @@
 {
-  "name": "beeper-wechat-mcp",
+  "name": "wechat-link",
   "version": "0.5.0",
   "description": "把 Beeper 里的微信（和其他聊天）接给 Claude、ChatGPT 等 AI 助手的 MCP 服务器，跑在 Cloudflare Workers 免费版上",
   "license": "MIT",
   "author": "zaidiqiu",
-  "homepage": "https://github.com/zaidiqiu/beeper-wechat-mcp",
+  "homepage": "https://github.com/zaidiqiu/wechat-link",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/zaidiqiu/beeper-wechat-mcp.git"
+    "url": "git+https://github.com/zaidiqiu/wechat-link.git"
   },
-  "bugs": "https://github.com/zaidiqiu/beeper-wechat-mcp/issues",
+  "bugs": "https://github.com/zaidiqiu/wechat-link/issues",
   "type": "module",
   "private": true,
   "keywords": ["mcp", "wechat", "beeper", "matrix", "cloudflare-workers", "claude", "chatgpt"],

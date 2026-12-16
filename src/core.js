@@ -301,7 +301,7 @@ export class BeeperCore {
     const login = await mx.login({
       type: "org.matrix.login.jwt",
       token: resp.token,
-      initial_device_display_name: this.env.DEVICE_NAME || "WeChat MCP (Cloudflare Worker)",
+      initial_device_display_name: this.env.DEVICE_NAME || "wechat-link (Cloudflare Worker)",
     });
     await this.storage.delete("loginRequest");
     // A previous login (for example one cut off half-way) leaves a device in

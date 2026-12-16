@@ -1,10 +1,10 @@
 # Runs the built dist/worker.js exactly as it will be pasted into the dashboard.
-name = "beeper-wechat-mcp-dist-test"
+name = "wechat-link-dist-test"
 main = "../dist/worker.js"
 compatibility_date = "2026-11-01"
 no_bundle = true
 
 [[d1_databases]]
 binding = "DB"
-database_name = "beeper-wechat-mcp"
+database_name = "wechat-link"
 database_id = "00000000-0000-0000-0000-000000000000"

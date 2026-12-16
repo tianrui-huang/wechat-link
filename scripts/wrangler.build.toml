@@ -1,9 +1,9 @@
 # 只给 npm run build:worker 用：打包出一个可以直接粘贴到 Cloudflare 网页编辑器的 dist/worker.js。
-name = "beeper-wechat-mcp"
+name = "wechat-link"
 main = "../src/worker.js"
 compatibility_date = "2026-11-01"
 
 [[d1_databases]]
 binding = "DB"
-database_name = "beeper-wechat-mcp"
+database_name = "wechat-link"
 database_id = "00000000-0000-0000-0000-000000000000"

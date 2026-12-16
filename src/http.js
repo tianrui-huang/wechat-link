@@ -32,7 +32,7 @@ export async function route(request, env, core, { claimCode } = {}) {
   if (url.pathname === "/internal-sync" && request.headers.get("X-Internal") === "1" && url.hostname === "internal") {
     return Response.json(await core.cronTick());
   }
-  if (url.pathname === "/") return new Response("beeper-wechat-mcp is running.", { headers: { "Content-Type": "text/plain" } });
+  if (url.pathname === "/") return new Response("wechat-link is running.", { headers: { "Content-Type": "text/plain" } });
   return new Response("not found", { status: 404 });
 }
 

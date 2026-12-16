@@ -1,8 +1,8 @@
-# beeper-wechat-mcp
+# wechat-link
 
 把 Beeper 里的微信（以及 WhatsApp、Telegram 等其他聊天）接给 Claude、ChatGPT 等 AI 助手。插件是一个远程 MCP 服务器，跑在你自己的 Cloudflare Workers 免费账号上：不用租服务器，也不用电脑一直开着。
 
-[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/zaidiqiu/beeper-wechat-mcp)
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/zaidiqiu/wechat-link)
 
 English: [README.en.md](README.en.md) · 许可证：[MIT](LICENSE)
 
@@ -60,10 +60,10 @@ flowchart LR
 把下面这段提示词整段复制给电脑上能运行命令的 AI 助手（如 Codex、Claude Code）。它会照方法二帮你部署；Cloudflare 登录和授权由你在浏览器里完成。
 
 ```text
-请帮我在这台电脑上部署开源项目 beeper-wechat-mcp：https://github.com/zaidiqiu/beeper-wechat-mcp 。先读仓库 README 的「部署」一节，按「方法二：命令行脚本」做；README 没写到的情况你自己判断，做不了再问我。
+请帮我在这台电脑上部署开源项目 wechat-link：https://github.com/zaidiqiu/wechat-link 。先读仓库 README 的「部署」一节，按「方法二：命令行脚本」做；README 没写到的情况你自己判断，做不了再问我。
 
 1. 检查 Node.js（20 或更新）和 git，没有就帮我装。把仓库克隆到一个新文件夹，运行 npm install。
-2. 部署前先查我的 Cloudflare 账号里有没有叫 beeper-wechat-mcp 的 Worker。如果还没授权，先按第 3 步的登录说明完成授权，再回来检查。有同名 Worker 的话停下问我：更新它，还是换个名字（npm run setup -- <Worker 名> <数据库名>）。
+2. 部署前先查我的 Cloudflare 账号里有没有叫 wechat-link 的 Worker。如果还没授权，先按第 3 步的登录说明完成授权，再回来检查。有同名 Worker 的话停下问我：更新它，还是换个名字（npm run setup -- <Worker 名> <数据库名>）。
 3. 确认部署目标后，运行 npm run setup（换名时带上两个名字）。登录 Cloudflare 时：
    - 我没有账号，就打开 https://dash.cloudflare.com/sign-up 让我自己注册，我说好了再继续。
    - 浏览器打开授权页时，提醒我点 Allow。
@@ -95,13 +95,13 @@ flowchart LR
 1. 点上面的 **Deploy to Cloudflare** 按钮，用 Cloudflare 账号登录。
 2. 它会让你连 GitHub 或 GitLab，把仓库复制一份到你的账号下，再自动创建 Worker、D1 数据库和即时通知监听器。
 3. 页面会让你填 **CLAIM_CODE**（认领码）：自己想一串至少 12 位、只含字母数字的随机字符，记下来。
-4. 等部署完成，记下 Worker 的地址（形如 `https://beeper-wechat-mcp.<你的子域名>.workers.dev`），去“第一次设置”。
+4. 等部署完成，记下 Worker 的地址（形如 `https://wechat-link.<你的子域名>.workers.dev`），去“第一次设置”。
 
 ### 方法二：命令行一键脚本（适合想自己改代码的人）
 
 ```bash
-git clone https://github.com/zaidiqiu/beeper-wechat-mcp.git
-cd beeper-wechat-mcp
+git clone https://github.com/zaidiqiu/wechat-link.git
+cd wechat-link
 npm install
 npm run setup
 ```
@@ -109,20 +109,20 @@ npm run setup
 脚本会：
 
 1. 打开浏览器让你登录 Cloudflare（点 Allow）。有的环境不会自动打开浏览器，而是在终端显示一个设备授权码，这时打开 [Cloudflare 设备授权页](https://dash.cloudflare.com/oauth2/device/verify)，输入这个码并批准；
-2. 找到或新建名为 `beeper-wechat-mcp` 的 D1 数据库；
+2. 找到或新建名为 `wechat-link` 的 D1 数据库；
 3. 部署 Worker（含即时通知）；
 4. 生成一个随机认领码，设成 Worker 的密钥；
 5. 打印一个带认领码的设置页地址，直接打开就能进入第一次设置。
 
-已经部署过（包括用方法三在网页上粘贴过代码）也可以运行，它会沿用原来的数据库，登录状态不丢。Worker 或数据库不叫默认名字时：`npm run setup -- <Worker 名> <数据库名>`。
+已经部署过（包括用方法三在网页上粘贴过代码）也可以运行，它会沿用原来的数据库，登录状态不丢。已经有旧部署的话，不要用新的默认名覆盖目标：`npm run setup -- <Worker 名> <数据库名>`。
 
 想手动来也行：`npx wrangler login`，`npx wrangler deploy`（第一次部署会自动创建 D1 数据库），再 `npx wrangler secret put CLAIM_CODE` 填认领码。
 
 ### 方法三：只用浏览器（不装任何东西，但没有即时通知）
 
 1. 拿到单文件版 `worker.js`：从仓库的 Releases 下载，或在装了 Node 的电脑上运行 `npm install && npm run build:worker`，得到 `dist/worker.js`。
-2. 登录 dash.cloudflare.com，**建数据库：**Storage & databases → D1 → Create，名字填 `beeper-wechat-mcp`。
-3. **建 Worker：**Workers & Pages → Create → Hello World 模板，名字填 `beeper-wechat-mcp`，点 Deploy。
+2. 登录 dash.cloudflare.com，**建数据库：**Storage & databases → D1 → Create，名字填 `wechat-link`。
+3. **建 Worker：**Workers & Pages → Create → Hello World 模板，名字填 `wechat-link`，点 Deploy。
 4. **换代码：**在 Worker 页面点 Edit code，把左边 `worker.js` 的内容整个换成第 1 步的文件，点 Deploy。
 5. **绑数据库：**Settings → Bindings → Add → D1 database，变量名必须是 `DB`，选第 2 步的数据库。
 6. **加认领码：**Settings → Variables and Secrets → Add，类型选 Secret，名字 `CLAIM_CODE`，值是你自己想的至少 12 位随机字母数字。
@@ -137,7 +137,7 @@ npm run setup
 先**认领**：填认领码，再设一个至少 10 位的设置密码。设好后认领码就作废了，所以部署完请尽快做这一步。之后页面上的每一步都要填设置密码。
 
 1. **发登录验证码：**填 Beeper 账号邮箱，Beeper 会发一封登录验证码邮件。
-2. **填验证码：**登录成功后，Beeper 的设备列表里会多一台 “WeChat MCP (Cloudflare Worker)”。
+2. **填验证码：**登录成功后，Beeper 的设备列表里会多一台 “wechat-link (Cloudflare Worker)”。
 3. **用恢复码验证这台设备：**用来验证这台新设备（这样微信桥才会把新消息的密钥发给它），并连上密钥备份（这样能读以前的消息）。恢复码用完即丢，不会保存。
 4. **拿插件地址：**复制形如 `https://<你的地址>/mcp/<64 位随机字符>` 的地址。
 5. **选网络，决定能不能发送：**默认只开微信、只能读。想让助手发消息，勾“允许发送”；还可以设置新消息通知里带不带正文、带前面几句。
@@ -163,7 +163,7 @@ npm run setup
 接入插件并确认能读取微信消息后，把下面这段发给助手。当前客户端和会话需要支持 [MCP Events](https://developers.openai.com/plugins/build/mcp-events)；能调用 `get_messages` 并不代表能订阅。
 
 ```text
-请使用你所在平台的原生 MCP Events 机制，订阅 Beeper WeChat MCP 插件的 wechat.message.received 事件（events/subscribe）。用平台生成的 Webhook 回调地址和签名密钥，不要自行填写，也不要用轮询代替。订阅默认 7 天到期；以接口返回的 refreshBefore 为准，在平台支持的情况下于到期前自动续订。如果当前会话不支持订阅或续订，请说明限制；订阅成功后告诉我有效期。
+请使用你所在平台的原生 MCP Events 机制，订阅 wechat-link MCP 插件的 wechat.message.received 事件（events/subscribe）。用平台生成的 Webhook 回调地址和签名密钥，不要自行填写，也不要用轮询代替。订阅默认 7 天到期；以接口返回的 refreshBefore 为准，在平台支持的情况下于到期前自动续订。如果当前会话不支持订阅或续订，请说明限制；订阅成功后告诉我有效期。
 收到通知时，如果 text_status 是 "ok"，直接用通知里的 text、sender 和 context 理解对话并按我的规则处理，不要再调用 get_messages。
 只有 text_status 是 "undecryptable" 或 "omitted" 时，才用 get_messages 读取对应聊天，按通知里的 message_id 找到这条消息。
 如果我的规则允许发送回复，且需要引用对方那条消息，把通知里的 message_id 作为 reply_to。
@@ -224,7 +224,7 @@ npm run setup
 - **消息显示“无法解密”：**新设备要等微信桥下一次发消息时才拿到密钥，更早的消息靠密钥备份。如果设置页状态里“已连上密钥备份”没打勾，旧消息读不了，新消息不受影响。
 - **发送报 “Sending is turned off”：**在设置页勾选“允许发送”并保存。
 - **报错 1102（超出资源限制）：**某次请求超过了免费版的 CPU 限额，常见于聊天特别多时的首次同步，再点一次同步通常就好。
-- **回复慢：**看 `send_message` 结果里的 `timing`。如果 `storage_ms` 很大，可能是 D1 数据库离 Worker 太远；可以删库重建时用 `npx wrangler d1 create beeper-wechat-mcp --location wnam` 指定位置（这会清掉登录状态，需要重新设置）。
+- **回复慢：**看 `send_message` 结果里的 `timing`。如果 `storage_ms` 很大，可能是 D1 数据库离 Worker 太远；可以删库重建时用 `npx wrangler d1 create wechat-link --location wnam` 指定位置（这会清掉登录状态，需要重新设置）。
 - **更新版本：**拉取新代码后再运行 `npm run setup`，或在网页编辑器里换成新的 `worker.js`。数据和登录都保留。
 - **停用：**在设置页点“退出登录并删除这台设备的密钥”，再在 Cloudflare 后台删除 Worker 和 D1 数据库。
 
