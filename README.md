@@ -50,10 +50,28 @@ flowchart LR
 
 1. **Beeper 账号，并已在 Beeper 里接上微信。**在 Beeper 应用里能正常收发微信消息再继续。
 2. **Beeper 恢复码（Recovery Code）。**设置 Beeper 时让你保存过；找不到的话，可以在 Beeper 的安全设置里重新生成。
-3. **Cloudflare 免费账号。**到 dash.cloudflare.com 注册。
+3. **Cloudflare 免费账号。**到 dash.cloudflare.com 注册，没有的话部署时再注册也行。
 4. 用命令行部署时，还需要 **Node.js 20 或更新版本**（只在部署时用）和 git（或者直接下载仓库的 zip）。
 
 ## 部署（三选一）
+
+### 交给本地 AI 助手部署（最省事）
+
+把下面这段提示词整段复制给电脑上能运行命令的 AI 助手（如 Codex、Claude Code）。它会照方法二帮你部署；Cloudflare 登录和授权由你在浏览器里完成。
+
+```text
+1. 检查 Node.js（20 或更新）和 git，没有就帮我装。把仓库克隆到一个新文件夹，运行 npm install。
+2. 部署前先查我的 Cloudflare 账号里有没有叫 beeper-wechat-mcp 的 Worker。如果还没授权，先按第 3 步的登录说明完成授权，再回来检查。有同名 Worker 的话停下问我：更新它，还是换个名字（npm run setup -- <Worker 名> <数据库名>）。
+3. 确认部署目标后，运行 npm run setup（换名时带上两个名字）。登录 Cloudflare 时：
+   - 我没有账号，就打开 https://dash.cloudflare.com/sign-up 让我自己注册，我说好了再继续。
+   - 浏览器打开授权页时，提醒我点 Allow。
+   - 终端如果显示一个设备授权码和 https://dash.cloudflare.com/oauth2/device/verify 地址，把码和地址告诉我，等我在浏览器里输入并批准后再继续。
+   - 账号密码和邮箱验证码由我在浏览器里输入，不要向我要，也不要替我输入。
+4. 部署成功后，把终端最后打印的、带 ?claim= 参数的完整设置页链接给我，并在浏览器里打开。之后 Beeper 登录、验证码和恢复码都由我在设置页上填，你的任务到此结束。
+5. 出错时告诉我报错原文和你试过的办法。在中国大陆连不上 Cloudflare 或 npm 时，先问我有没有代理，再让终端走代理。
+
+设置页链接、认领码和之后的插件地址不要发到任何别的地方，也不要提交或上传文件。
+```
 
 三种方式部署出来的插件功能一样，区别在要装什么、有没有即时通知、以后怎么更新：
 
@@ -88,7 +106,7 @@ npm run setup
 
 脚本会：
 
-1. 打开浏览器让你登录 Cloudflare（点 Allow）；
+1. 打开浏览器让你登录 Cloudflare（点 Allow）。有的环境不会自动打开浏览器，而是在终端显示一个设备授权码，这时打开 [Cloudflare 设备授权页](https://dash.cloudflare.com/oauth2/device/verify)，输入这个码并批准；
 2. 找到或新建名为 `beeper-wechat-mcp` 的 D1 数据库；
 3. 部署 Worker（含即时通知）；
 4. 生成一个随机认领码，设成 Worker 的密钥；

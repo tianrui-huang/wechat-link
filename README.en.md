@@ -24,10 +24,32 @@ The Worker logs in to Beeper as a new device, verifies itself with your recovery
 - Other people's messages are theirs: think about their privacy before connecting an assistant or auto-replying.
 - Prototype crypto, checked against libolm in tests but not audited.
 
+## Prepare
+
+You need a free Cloudflare account. If you don't have one yet, you can sign up during deployment.
+
 ## Deploy
 
+### Have a local AI assistant deploy it (easiest)
+
+Copy the entire prompt below into an AI assistant that can run commands on your computer, such as Codex or Claude Code. It will follow Method 2 (CLI); you sign in to Cloudflare and approve authorization in your browser.
+
+```text
+1. Check for Node.js (20 or newer) and Git, and install them if missing. Clone the repository into a new folder and run npm install.
+2. Before deploying, check whether my Cloudflare account already has a Worker named beeper-wechat-mcp. If not yet authorized, follow the sign-in instructions in step 3 first, then return to this check. If the Worker exists, stop and ask whether to update it or use different names (npm run setup -- <Worker name> <database name>).
+3. Once the deployment target is confirmed, run npm run setup (pass both names if using different ones). When signing in to Cloudflare:
+   - If I don't have an account, open https://dash.cloudflare.com/sign-up so I can register. Wait until I say I'm done.
+   - When the browser opens the authorization page, remind me to click Allow.
+   - If the terminal shows a device authorization code and https://dash.cloudflare.com/oauth2/device/verify, give me both. Wait for me to enter the code and approve it in my browser before continuing.
+   - I'll enter passwords and email verification codes myself in the browser. Don't ask me for them or enter them on my behalf.
+4. After deployment succeeds, give me the complete setup URL printed at the end of the terminal output, including its ?claim= parameter, and open it in the browser. I'll handle Beeper sign-in, the verification code, and the recovery code on the setup page. Your task ends there.
+5. If anything fails, show me the original error and what you tried. If Cloudflare or npm is unreachable from mainland China, ask whether I have a proxy before configuring the terminal to use it.
+
+Don't share the setup URL, claim code, or eventual connector URL anywhere else. Don't commit or upload any files.
+```
+
 1. **Button:** click Deploy to Cloudflare, enter a `CLAIM_CODE` (12+ random letters/digits) when asked.
-2. **CLI:** `git clone https://github.com/zaidiqiu/beeper-wechat-mcp.git`, `npm install`, `npm run setup`. It logs you in, finds or creates the D1 database, deploys, sets a random `CLAIM_CODE` and prints the setup link.
+2. **CLI:** `git clone https://github.com/zaidiqiu/beeper-wechat-mcp.git`, `npm install`, `npm run setup`. It logs you in, finds or creates the D1 database, deploys, sets a random `CLAIM_CODE` and prints the setup link. Sign in and click **Allow** if a browser window opens. If the terminal shows a device authorization code instead, open [Cloudflare device authorization](https://dash.cloudflare.com/oauth2/device/verify), enter the code, and approve the request.
 3. **Dashboard only (no real-time):** build `dist/worker.js` with `npm run build:worker` (or download it from Releases), create a D1 database and a Hello World Worker, paste the file, bind the database as `DB`, add a `CLAIM_CODE` secret and a `* * * * *` cron trigger.
 
 Then open `https://<your-worker>/setup`: claim it with the code and set a setup password, enter your Beeper email and the emailed code, enter your Beeper recovery code, copy the connector URL, and choose networks and whether sending is allowed.
