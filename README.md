@@ -60,6 +60,8 @@ flowchart LR
 把下面这段提示词整段复制给电脑上能运行命令的 AI 助手（如 Codex、Claude Code）。它会照方法二帮你部署；Cloudflare 登录和授权由你在浏览器里完成。
 
 ```text
+请帮我在这台电脑上部署开源项目 beeper-wechat-mcp：https://github.com/zaidiqiu/beeper-wechat-mcp 。先读仓库 README 的「部署」一节，按「方法二：命令行脚本」做；README 没写到的情况你自己判断，做不了再问我。
+
 1. 检查 Node.js（20 或更新）和 git，没有就帮我装。把仓库克隆到一个新文件夹，运行 npm install。
 2. 部署前先查我的 Cloudflare 账号里有没有叫 beeper-wechat-mcp 的 Worker。如果还没授权，先按第 3 步的登录说明完成授权，再回来检查。有同名 Worker 的话停下问我：更新它，还是换个名字（npm run setup -- <Worker 名> <数据库名>）。
 3. 确认部署目标后，运行 npm run setup（换名时带上两个名字）。登录 Cloudflare 时：

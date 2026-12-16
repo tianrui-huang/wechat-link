@@ -35,6 +35,8 @@ You need a free Cloudflare account. If you don't have one yet, you can sign up d
 Copy the entire prompt below into an AI assistant that can run commands on your computer, such as Codex or Claude Code. It will follow Method 2 (CLI); you sign in to Cloudflare and approve authorization in your browser.
 
 ```text
+Please deploy the open-source project beeper-wechat-mcp on this computer: https://github.com/zaidiqiu/beeper-wechat-mcp . Read the Deploy section of the repository README first, then follow Method 2 (CLI script). Use your judgment for anything the README does not cover, and only ask me if you can't proceed.
+
 1. Check for Node.js (20 or newer) and Git, and install them if missing. Clone the repository into a new folder and run npm install.
 2. Before deploying, check whether my Cloudflare account already has a Worker named beeper-wechat-mcp. If not yet authorized, follow the sign-in instructions in step 3 first, then return to this check. If the Worker exists, stop and ask whether to update it or use different names (npm run setup -- <Worker name> <database name>).
 3. Once the deployment target is confirmed, run npm run setup (pass both names if using different ones). When signing in to Cloudflare:
