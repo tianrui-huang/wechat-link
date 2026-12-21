@@ -6,6 +6,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createWorld, EMAIL, LOGIN_CODE, WX_ROOM, WA_ROOM, PNG } from "./mock-world.mjs";
+import { makePdf } from "./make-pdf.mjs";
 
 // MODE=src  : the repository's wrangler.toml (src/worker.js, D1, realtime listener),
 //              as `wrangler deploy` and the Deploy to Cloudflare button run it
@@ -166,6 +167,60 @@ try {
   const att = await mcp("tools/call", { name: "get_attachment", arguments: { chat_id: WX_ROOM, message_id: img.event_id } });
   assert.equal(att.body.result.isError, false, JSON.stringify(att.body));
   assert.equal(att.body.result.content[1].type, "image");
+  // Files come back whole, as an embedded resource with name and type.
+  const docBytes = new Uint8Array(39_063).map((_, i) => (i * 31) & 255);
+  const word = await world.bridgeSendsFile(docBytes, { body: "台词.docx", mimetype: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", version: "v1" });
+  await tool("get_messages", { chat_id: WX_ROOM, limit: 3 });
+  // By default a file comes as a short-lived download link to the original.
+  const wl = await mcp("tools/call", { name: "get_attachment", arguments: { chat_id: WX_ROOM, message_id: word.event_id } });
+  assert.equal(wl.body.result.structuredContent.sent, "link", JSON.stringify(wl.body).slice(0, 500));
+  const linkBlock = wl.body.result.content.find((c) => c.type === "resource_link");
+  assert.equal(linkBlock.name, "台词.docx");
+  assert.ok(linkBlock.uri.startsWith(base + "/files/"), linkBlock.uri);
+  assert.equal(wl.body.result.structuredContent.url, linkBlock.uri);
+  assert.ok(!wl.body.result.content.some((c) => c.type === "resource"), "no bytes inside the result");
+  const dl = await fetch(linkBlock.uri);
+  assert.equal(dl.status, 200);
+  assert.match(dl.headers.get("content-disposition"), /attachment; filename\*=UTF-8''%E5%8F%B0%E8%AF%8D\.docx/);
+  assert.equal(dl.headers.get("cache-control"), "no-store");
+  assert.deepEqual(new Uint8Array(await dl.arrayBuffer()), docBytes);
+  assert.equal((await fetch(base + "/files/notavalidtokenatallxxxxxxxx/x")).status, 404);
+  const pdfLinkEv = await world.bridgeSendsFile(makePdf(8, 1_100_000), { body: "大试卷.pdf", mimetype: "application/pdf", version: "com.beeper.floe.v1" });
+  const pl = await mcp("tools/call", { name: "get_attachment", arguments: { chat_id: WX_ROOM, message_id: pdfLinkEv.event_id } });
+  const pdfDl = await fetch(pl.body.result.structuredContent.url);
+  assert.equal(pdfDl.status, 200);
+  assert.ok((await pdfDl.arrayBuffer()).byteLength > 8_000_000);
+  console.log("download links inside workerd ok: docx and 9 MB FLOE-encrypted pdf");
+  const w = await mcp("tools/call", { name: "get_attachment", arguments: { chat_id: WX_ROOM, message_id: word.event_id, delivery: "inline" } });
+  assert.equal(w.body.result.isError, false, JSON.stringify(w.body).slice(0, 500));
+  const res = w.body.result.content.find((c) => c.type === "resource");
+  assert.equal(res.resource.mimeType, "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
+  assert.equal(res.resource.blob, Buffer.from(docBytes).toString("base64"));
+  assert.equal(res.resource._meta.filename, "台词.docx");
+  assert.equal(w.body.result.structuredContent.status, "ok");
+  assert.ok(!JSON.stringify(w.body.result.structuredContent).includes(res.resource.blob.slice(0, 40)), "blob not repeated in structuredContent");
+  const pdfEv = await world.bridgeSendsFile(makePdf(8, 1_100_000), { body: "试卷.pdf", mimetype: "application/pdf", version: "com.beeper.floe.v1" });
+  const pdfAtt = await mcp("tools/call", { name: "get_attachment", arguments: { chat_id: WX_ROOM, message_id: pdfEv.event_id, page: 3, delivery: "inline" } });
+  assert.equal(pdfAtt.body.result.isError, false, JSON.stringify(pdfAtt.body).slice(0, 500));
+  assert.equal(pdfAtt.body.result.structuredContent.sent, "file_part");
+  assert.equal(pdfAtt.body.result.structuredContent.part.first_page, 3);
+  assert.ok(pdfAtt.body.result.content.find((c) => c.type === "resource").resource.blob.length <= 4_000_000);
+  const pdf5 = await mcp("tools/call", { name: "get_attachment", arguments: { chat_id: WX_ROOM, message_id: pdfEv.event_id, part_size_mb: 5, delivery: "inline" } });
+  assert.equal(pdf5.body.result.structuredContent.part.last_page, 4, JSON.stringify(pdf5.body).slice(0, 300));
+  const scanEv = await world.bridgeSendsFile(makePdf(4, 2_000_000, 7, { scan: true }), { body: "扫描.pdf", mimetype: "application/pdf", version: "com.beeper.floe.v1" });
+  const scanAtt = await mcp("tools/call", { name: "get_attachment", arguments: { chat_id: WX_ROOM, message_id: scanEv.event_id, delivery: "inline" } });
+  assert.equal(scanAtt.body.result.structuredContent.sent, "page_images", JSON.stringify(scanAtt.body).slice(0, 300));
+  assert.equal(scanAtt.body.result.content.find((c) => c.type === "image").mimeType, "image/png");
+  const pdfWhole = await mcp("tools/call", { name: "get_attachment", arguments: { chat_id: WX_ROOM, message_id: pdfEv.event_id, whole: true, delivery: "inline" } });
+  assert.ok(pdfWhole.body.result.content.find((c) => c.type === "resource").resource.blob.length > 11_000_000);
+  // A picture just under the 10 MB guard goes out whole (through the listener when bound).
+  const bigPng = new Uint8Array(9_900_000);
+  bigPng.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const bigEv = await world.bridgeSendsImage(bigPng);
+  const bigAtt = await mcp("tools/call", { name: "get_attachment", arguments: { chat_id: WX_ROOM, message_id: bigEv.event_id } });
+  assert.equal(bigAtt.body.result.isError, false, JSON.stringify(bigAtt.body).slice(0, 500));
+  assert.equal(bigAtt.body.result.content.find((c) => c.type === "image").data.length, Math.ceil(9_900_000 / 3) * 4);
+  console.log("attachments inside workerd ok: docx, 9 MB FLOE-encrypted pdf in page parts and whole, 9.9 MB picture");
   const found = await tool("search_messages", { query: "Worker 回复" });
   assert.equal(found.matches.length, 1);
   await tool("unsend_message", { chat_id: WX_ROOM, message_id: sent.message_id });

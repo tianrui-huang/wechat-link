@@ -1,9 +1,16 @@
 // Small runtime-agnostic helpers (work in Cloudflare Workers and Node 20+).
 
 export function b64encode(bytes, { pad = false, url = false } = {}) {
-  let s = "";
-  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
-  let out = btoa(s);
+  // In pieces of a multiple of 3 bytes, so a big picture never needs one huge
+  // intermediate string (memory is tight in a Worker).
+  const parts = [];
+  for (let i = 0; i < bytes.length; i += 0xc000) {
+    const chunk = bytes.subarray(i, i + 0xc000);
+    let s = "";
+    for (let j = 0; j < chunk.length; j += 0x8000) s += String.fromCharCode.apply(null, chunk.subarray(j, j + 0x8000));
+    parts.push(btoa(s));
+  }
+  let out = parts.join("");
   if (!pad) out = out.replace(/=+$/, "");
   return url ? out.replace(/\+/g, "-").replace(/\//g, "_") : out;
 }

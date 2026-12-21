@@ -62,10 +62,18 @@ export const TOOLS = [
     name: "get_attachment",
     title: "打开消息里的图片或文件",
     description:
-      "Open the image, sticker, video thumbnail or small text file in one message. Pictures come back as images; voice messages and other files come back as their details only.",
+      "Open the picture or file in one message and get the original. Pictures come back as images. Every other file (Word, PDF, Excel, video, voice, anything up to 25 MB) comes back as a download link to the original file (status ok, sent link; the result's url, also given as a resource_link), valid 30 minutes: download it and open it yourself. With delivery inline the file's bytes come inside the result instead (up to 10 MB; a PDF over 0.5 MB then comes a few pages at a time, see page).",
     inputSchema: {
       type: "object",
-      properties: { chat_id: chatId, message_id: messageId },
+      properties: {
+        chat_id: chatId,
+        message_id: messageId,
+        page: { type: "integer", minimum: 1, description: "For a PDF sent in parts: the first page of the part you want (the previous result's next_page). Default 1." },
+        whole: { type: "boolean", description: "Get a large PDF as one file instead of in parts. Only if you can take a result of up to 10 MB." },
+        part_size_mb: { type: "number", minimum: 0.2, maximum: 10, description: "For a large PDF: the most megabytes one PDF part may hold (default 0.5). A part always holds at least one page." },
+        delivery: { type: "string", enum: ["link", "inline"], description: "link (default for files): a download link to the original file, valid 30 minutes. inline: the file's bytes inside this result instead (pictures are inline by default)." },
+        format: { type: "string", enum: ["auto", "pdf"], description: "For a large PDF: auto (default) sends scanned pages as pictures; pdf always sends PDF parts." },
+      },
       required: ["chat_id", "message_id"],
       additionalProperties: false,
     },
@@ -177,11 +185,31 @@ async function callTool(core, name, args = {}) {
     case "search_messages":
       return core.searchMessages({ query: str(args.query, "query"), chatId: args.chat_id, before: args.before });
     case "get_attachment": {
-      const r = await core.getAttachment({ chatId: str(args.chat_id, "chat_id"), messageId: str(args.message_id, "message_id") });
+      const r = await openAttachment(core, {
+        chatId: str(args.chat_id, "chat_id"),
+        messageId: str(args.message_id, "message_id"),
+        ...(args.page !== undefined ? { page: Number(args.page) } : {}),
+        ...(args.whole === true ? { whole: true } : {}),
+        ...(args.format === "pdf" ? { format: "pdf" } : {}),
+        ...(args.delivery === "link" || args.delivery === "inline" ? { delivery: args.delivery } : {}),
+        ...(args.part_size_mb !== undefined ? { partBytes: Math.round(Number(args.part_size_mb) * 1_000_000) } : {}),
+      });
       const content = [{ type: "text", text: JSON.stringify(r.meta, null, 2) }];
-      if (r.image) content.push({ type: "image", data: r.image.data, mimeType: r.image.mimeType });
-      if (r.text !== undefined) content.push({ type: "text", text: r.text });
-      return { content, data: { ...r.meta, ...(r.text !== undefined ? { text: r.text } : {}) } };
+      for (const img of r.images || []) content.push({ type: "image", data: img.data, mimeType: img.mimeType });
+      // The original file, embedded (never a link): the assistant can open it itself.
+      // A file as a short-lived download link (the default for anything but a picture).
+      if (r.link) {
+        const uri = `${core.origin || ""}${r.link.path}`;
+        r.meta.url = uri;
+        content[0] = { type: "text", text: JSON.stringify(r.meta, null, 2) };
+        content.push({ type: "resource_link", uri, name: r.link.name, mimeType: r.link.mimeType, ...(r.link.size ? { size: r.link.size } : {}) });
+      }
+      if (r.file)
+        content.push({
+          type: "resource",
+          resource: { uri: `attachment:///${encodeURIComponent(r.file.name)}`, mimeType: r.file.mimeType, blob: r.file.data, _meta: { filename: r.file.name } },
+        });
+      return { content, data: r.meta };
     }
     case "send_message":
       return core.sendMessage({ chatId: str(args.chat_id, "chat_id"), text: str(args.text, "text"), replyTo: args.reply_to });
@@ -200,6 +228,25 @@ async function callTool(core, name, args = {}) {
   }
 }
 
+// Decrypting a large file and turning it into base64 takes more CPU than a
+// Worker request on the free plan allows, so with the Durable Object bound the
+// work runs there (its limit is far higher, and the memory is split between
+// the two). Without it, or if it can't be reached, it runs here.
+async function openAttachment(core, args) {
+  const ns = core.env?.REALTIME;
+  if (ns && typeof ns.idFromName === "function") {
+    let r;
+    try {
+      r = await ns.get(ns.idFromName("main")).attachment(args);
+    } catch {
+      r = null;
+    }
+    if (r?.ok) return r.result;
+    if (r && r.error) throw new Error(r.error);
+  }
+  return core.getAttachment(args);
+}
+
 async function handleOne(core, msg) {
   if (!msg || msg.jsonrpc !== "2.0" || typeof msg.method !== "string") return error(msg?.id, -32600, "invalid request");
   const isNotification = msg.id === undefined;
@@ -211,7 +258,7 @@ async function handleOne(core, msg) {
       return result(id, {
         protocolVersion: v,
         capabilities: { tools: { listChanged: false }, events: {} },
-        serverInfo: { name: "wechat-link", title: "wechat-link (Beeper chats)", version: "0.5.0" },
+        serverInfo: { name: "wechat-link", title: "Beeper chats (WeChat and more)", version: "0.7.0" },
         instructions:
           "Access to the user's chats bridged through Beeper (WeChat by default; the owner picks networks on the setup page): list, read, search and open attachments; send text and files, react, unsend and mark as read. New incoming messages are offered as the event message.received (and wechat.message.received) with webhook delivery.",
       });
@@ -276,6 +323,7 @@ export async function prefetchKeysFor(request) {
 }
 
 export async function handleMcpRequest(request, core) {
+  core.origin = new URL(request.url).origin;
   if (request.method === "GET") return new Response("SSE stream not offered", { status: 405, headers: { Allow: "POST" } });
   if (request.method === "DELETE") return new Response(null, { status: 405 });
   if (request.method !== "POST") return new Response("method not allowed", { status: 405 });

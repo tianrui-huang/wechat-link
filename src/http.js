@@ -12,6 +12,24 @@ const HTML_HEADERS = {
   "X-Robots-Tag": "noindex",
 };
 
+const FILE_HEADERS = { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Robots-Tag": "noindex", "X-Content-Type-Options": "nosniff" };
+
+async function serveDownload(env, core, token) {
+  if (!/^[A-Za-z0-9_-]{20,64}$/.test(token)) return { status: 404 };
+  const ns = env?.REALTIME;
+  if (ns && typeof ns.idFromName === "function") {
+    let r;
+    try {
+      r = await ns.get(ns.idFromName("main")).download(token);
+    } catch {
+      r = null;
+    }
+    if (r?.ok) return r.result;
+  }
+  await core.beginRequest();
+  return core.download(token);
+}
+
 export async function route(request, env, core, { claimCode } = {}) {
   const url = new URL(request.url);
   const parts = url.pathname.split("/").filter(Boolean);
@@ -27,6 +45,19 @@ export async function route(request, env, core, { claimCode } = {}) {
     const ok = timingSafeEqual(bearer, token) || (parts[1] !== undefined && timingSafeEqual(parts[1], token));
     if (!ok) return new Response("unauthorized", { status: 401, headers: { "WWW-Authenticate": "Bearer" } });
     return handleMcpRequest(request, core);
+  }
+
+  // A file behind a short-lived download link from get_attachment.
+  if (parts[0] === "files" && parts.length >= 2 && (request.method === "GET" || request.method === "HEAD")) {
+    const r = await serveDownload(env, core, parts[1]);
+    if (r.status) return new Response(r.status === 404 ? "This link has expired or is unknown." : "This file is too large.", { status: r.status, headers: FILE_HEADERS });
+    const headers = {
+      ...FILE_HEADERS,
+      "Content-Type": r.mimeType || "application/octet-stream",
+      "Content-Length": String(r.bytes.length),
+      "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(r.name || "attachment")}`,
+    };
+    return new Response(request.method === "HEAD" ? null : r.bytes, { headers });
   }
 
   if (url.pathname === "/internal-sync" && request.headers.get("X-Internal") === "1" && url.hostname === "internal") {

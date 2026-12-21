@@ -5,6 +5,7 @@ import { initOlm } from "./olm-loader.mjs";
 import { canonicalJson, b64encode } from "../src/util.js";
 import { encodeRecoveryKey, encryptSecret } from "../src/ssss.js";
 import { encryptAttachment, decryptAttachment } from "../src/core.js";
+import { floeEncryptAttachment } from "./floe-encrypt.mjs";
 
 export const USER = "@alice:beeper.com";
 export const EMAIL = "alice@example.com";
@@ -327,6 +328,20 @@ export async function createWorld({ keyCheck = "ok" } = {}) {
       enc.file.url = `mxc://beeper.com/${id}`;
       unread[WX_ROOM]++;
       return megolmEncrypt(WX_ROOM, currentMegolm, GHOST, { msgtype: "m.image", body: "photo.png", file: enc.file, info: { mimetype: "image/png", size: bytes.length } });
+    },
+    // The WeChat contact sends a file through the bridge. `version` sets the
+    // attachment encryption version string (null leaves it out).
+    async bridgeSendsFile(bytes, { msgtype = "m.file", body = "file.bin", mimetype = "application/octet-stream", version = "v2", size = bytes.length, extra = {} } = {}) {
+      if (!currentMegolm) world.bridgeRotates();
+      shareKeyIfAllowed();
+      const enc = version === "com.beeper.floe.v1" ? await floeEncryptAttachment(bytes) : await encryptAttachment(bytes);
+      const id = `file${++mediaCount}`;
+      media[id] = enc.ciphertext;
+      enc.file.url = `mxc://beeper.com/${id}`;
+      if (version === null) delete enc.file.v;
+      else enc.file.v = version;
+      unread[WX_ROOM]++;
+      return megolmEncrypt(WX_ROOM, currentMegolm, GHOST, { msgtype, body, filename: body, file: enc.file, info: { mimetype, size, ...extra } });
     },
     // The WeChat contact sends a new message through the bridge.
     bridgeSends(body) {

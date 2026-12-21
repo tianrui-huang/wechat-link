@@ -40,6 +40,29 @@ export class RealtimeSync extends DurableObject {
     return { wanted: true, healthy: alarm !== null && Date.now() - this.lastPollAt < HEALTHY_MS };
   }
 
+  // Open a message's attachment here, where a request may use more CPU than a
+  // Worker request on the free plan (decrypting a large file).
+  async attachment(args) {
+    try {
+      const core = await this.core();
+      await core.beginRequest();
+      return { ok: true, result: await core.getAttachment(args) };
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err) };
+    }
+  }
+
+  // Serve a download link's file from here (decrypting a large file).
+  async download(token) {
+    try {
+      const core = await this.core();
+      await core.beginRequest();
+      return { ok: true, result: await core.download(token) };
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err) };
+    }
+  }
+
   async alarm() {
     // Keep a later alarm in place while this run waits, so a run that is cut
     // off still restarts the loop.

@@ -202,7 +202,7 @@ npm run setup
 | `list_chats` | 最近的聊天，带未读数，可只看未读或某个网络 |
 | `get_messages` | 读一个聊天，可往前翻页；每条带 id |
 | `search_messages` | 在最近的消息里搜关键词（加密消息只能边解密边找） |
-| `get_attachment` | 打开图片、表情、视频封面或小文本文件 |
+| `get_attachment` | 返回消息里的图片或文件。图片直接返回；其他附件提供有效期 30 分钟的下载链接，并附文件名和类型。请勿分享下载链接。 |
 | `send_message` | 发文字，可引用回复 |
 | `send_file` | 从公开 https 链接下载并发送图片或文件（最大 1.5 MB） |
 | `react` | 加表情回应（微信不显示，其他网络会显示） |
@@ -242,6 +242,8 @@ npm run dev     # 本地运行
 | --- | --- |
 | `src/worker.js` | Worker 入口：路由、定时任务、启动监听器 |
 | `src/core.js` | 登录、恢复码、同步、读写消息、附件、搜索、设置（不依赖 Cloudflare，可在 Node 里测试） |
+| `src/floe.js` | 读取已授权的 Beeper 分段加密附件 |
+| `src/pdfsplit.js` | PDF 页处理辅助模块 |
 | `src/olm.js` | 基于 WebCrypto 的 Olm/Megolm 和密钥备份解密 |
 | `src/e2ee.js` | 设备密钥、一次性密钥、交叉签名、给设备分发房间密钥 |
 | `src/ssss.js` | Matrix 秘密存储（恢复码） |

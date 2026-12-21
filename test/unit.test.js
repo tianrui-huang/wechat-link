@@ -324,8 +324,8 @@ test("sending: off by default, then text, reply, reaction, unsend, mark read, fi
     msgs = await core2.getMessages({ chatId: WX_ROOM, limit: 3 });
     assert.equal(msgs.messages.at(-1).attachment.kind, "image");
     const att = await core2.getAttachment({ chatId: WX_ROOM, messageId: imgEv.event_id });
-    assert.equal(att.image.mimeType, "image/png");
-    assert.deepEqual(Uint8Array.from(atob(att.image.data), (c) => c.charCodeAt(0)), PNG);
+    assert.equal(att.images[0].mimeType, "image/png");
+    assert.deepEqual(Uint8Array.from(atob(att.images[0].data), (c) => c.charCodeAt(0)), PNG);
 
     // 7) search and paging
     const found = await core2.searchMessages({ query: "新密钥" });

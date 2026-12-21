@@ -7,7 +7,7 @@ export function setupPage({ status, message, error, claimed = true, claimReady =
   const row = (ok, label) => `<li>${ok ? "✅" : "⬜"} ${esc(label)}</li>`;
   const pw = `<label>设置密码<input name="setup_password" type="password" autocomplete="current-password" required></label>`;
   if (!claimed) {
-    return page(`<h1>wechat-link：第一次设置</h1>
+    return page(`<h1>微信 MCP 插件：第一次设置</h1>
 ${error ? `<p class="err">${esc(error)}</p>` : ""}
 ${claimReady ? "" : `<p class="err">这个 Worker 还没有设置认领码。请在 Cloudflare 后台打开这个 Worker → Settings → Variables and Secrets，加一个类型为 Secret、名字叫 CLAIM_CODE 的值（至少 12 位字母或数字），保存后刷新本页。</p>`}
 <form method="post"><input type="hidden" name="action" value="claim">
@@ -25,7 +25,7 @@ ${FORMS(st, pw, row)}`);
 function page(body) {
   return `<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>wechat-link 设置</title>
+<title>微信 MCP 插件设置</title>
 <style>
 body{font:16px/1.5 system-ui,sans-serif;max-width:640px;margin:2rem auto;padding:0 1rem;color:#222}
 form{border:1px solid #ddd;border-radius:10px;padding:1rem;margin:1rem 0}
@@ -66,7 +66,7 @@ ${boxes}
 }
 
 function FORMS(st, pw, row) {
-  return `<h1>wechat-link 设置（Beeper 微信等）</h1>
+  return `<h1>Beeper 聊天插件设置（微信等）</h1>
 <h2>当前状态</h2><ul>
 ${row(st.loggedIn, `已登录 Beeper${st.userId ? "：" + st.userId : ""}`)}
 ${row(st.deviceCrossSigned, "这台设备已用恢复码验证")}

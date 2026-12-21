@@ -6,6 +6,8 @@ import { decodeRecoveryKey, checkKey, readSecret, findWorkingKeyId } from "./sss
 import { b64decode, b64encode, timingSafeEqual, utf8 } from "./util.js";
 import { enqueueMessages, deliverEvents, eventsStatus, hasActiveSubscriptions } from "./events.js";
 import { CachedStorage } from "./cached-storage.js";
+import { floeDecrypt } from "./floe.js";
+import { PdfSplitter } from "./pdfsplit.js";
 
 const hex = (b) => [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
 
@@ -259,6 +261,7 @@ export class BeeperCore {
       byNetwork[k].chats++;
     }
     return {
+      version: VERSION,
       loggedIn: !!s,
       userId: s?.userId ?? null,
       deviceId: s?.deviceId ?? null,
@@ -946,8 +949,11 @@ export class BeeperCore {
     };
   }
 
-  // Download (and decrypt) a message's image or file.
-  async getAttachment({ chatId, messageId }) {
+  // Download (and decrypt) a message's picture or file and hand over the
+  // original: pictures as images, every other file (Word, PDF, video, voice,
+  // anything) as an embedded resource with its name and type, for the
+  // assistant to open itself. meta.status is ok, too_large or damaged.
+  async getAttachment({ chatId, messageId, page, whole, partBytes, format, delivery }) {
     const { room } = await this.chat(chatId);
     const mx = await this.matrix();
     const e2ee = await this.e2ee();
@@ -966,29 +972,152 @@ export class BeeperCore {
       ...(info.w && info.h ? { width: info.w, height: info.h } : {}),
       ...(info.duration ? { duration_seconds: Math.round(info.duration / 1000) } : {}),
     };
-    const main = content.file ? { file: content.file } : { url: content.url };
-    const thumb = info.thumbnail_file ? { file: info.thumbnail_file } : info.thumbnail_url ? { url: info.thumbnail_url } : null;
+    // Files (anything but a picture) go over as a real file: a short-lived
+    // download link, so no file's bytes sit inside the tool result.
+    const isPictureKind = kind === "image" || kind === "sticker";
+    if (delivery === "link" || (delivery !== "inline" && !isPictureKind)) return this.linkFor(meta, chatId, messageId, info);
+    const tooLarge = () => ({
+      meta: {
+        ...meta,
+        status: "too_large",
+        limit_bytes: MAX_ORIGINAL_BYTES,
+        note: `This ${kind === "image" || kind === "sticker" ? "picture" : "file"} is larger than the ${mb(MAX_ORIGINAL_BYTES)} that can be passed on (it is ${mb(meta.size)}).`,
+      },
+    });
+    if ((meta.size ?? 0) > MAX_ORIGINAL_BYTES) return tooLarge();
+    let bytes;
+    try {
+      bytes = await this.fetchMedia(mx, content.file ? { file: content.file } : { url: content.url }, MAX_ORIGINAL_BYTES);
+    } catch (err) {
+      if (!err.tooLarge) throw err;
+      meta.size = meta.size || err.size;
+      return tooLarge();
+    }
+    if (meta.size === null) meta.size = bytes.length;
+    const name = meta.name || "attachment";
+    const isPdf = /pdf/i.test(info.mimetype || "") || /\.pdf$/i.test(name) || String.fromCharCode(...bytes.subarray(0, 1024)).includes("%PDF-");
+    const limit = Math.min(Math.max(Math.floor(Number(partBytes) || PDF_PART_BYTES), 200_000), MAX_ORIGINAL_BYTES);
+    if (isPdf && !whole && bytes.length > limit) return this.pdfPart(meta, name, bytes, page, limit, format);
+    const data = b64encode(bytes, { pad: true });
+    const picture = (kind === "image" || kind === "sticker") && sniffImage(bytes);
+    if (picture) return { meta: { ...meta, status: "ok", sent: "image" }, images: [{ data, mimeType: picture }] };
+    return { meta: { ...meta, status: "ok", sent: "file" }, file: { data, mimeType: info.mimetype || guessMime(name), name } };
+  }
 
-    if (kind === "image" || kind === "sticker" || kind === "video") {
-      const sources = kind === "video" ? [thumb] : [main, thumb];
-      for (const src of sources.filter(Boolean)) {
+  // A download link for one message's attachment: an unguessable token that
+  // works for LINK_TTL_MS. Nothing is downloaded until the link is opened.
+  async linkFor(meta, chatId, messageId, info) {
+    if ((meta.size ?? 0) > MAX_LINK_BYTES)
+      return { meta: { ...meta, status: "too_large", limit_bytes: MAX_LINK_BYTES, note: `This file is larger than the ${mb(MAX_LINK_BYTES)} that can be passed on (it is ${mb(meta.size)}).` } };
+    const token = b64encode(crypto.getRandomValues(new Uint8Array(24)), { url: true });
+    const now = Date.now();
+    const links = Object.fromEntries(Object.entries((await this.storage.get("downloads")) || {}).filter(([, v]) => v.exp > now).slice(-200));
+    const name = meta.name || "attachment";
+    const mimeType = info.mimetype || guessMime(name);
+    links[token] = { chatId, messageId, exp: now + LINK_TTL_MS, name, mimeType };
+    await this.storage.put("downloads", links);
+    return {
+      meta: {
+        ...meta,
+        status: "ok",
+        sent: "link",
+        expires_at: new Date(now + LINK_TTL_MS).toISOString(),
+        note: `The original file, unchanged, as a download link that works for ${Math.round(LINK_TTL_MS / 60000)} minutes. Download it and open it yourself; call get_attachment again for a fresh link.`,
+      },
+      link: { path: `/files/${token}/${encodeURIComponent(name)}`, name, mimeType, size: meta.size },
+    };
+  }
+
+  // The file behind a download link: { bytes, name, mimeType }, or { status } when the link is unknown, expired or too big.
+  async download(token) {
+    const links = (await this.storage.get("downloads")) || {};
+    const l = links[token];
+    if (!l || l.exp <= Date.now()) return { status: 404 };
+    const mx = await this.matrix();
+    const e2ee = await this.e2ee();
+    const ev = await this.getEvent(mx, l.chatId, l.messageId);
+    const { content } = ev.type === "m.room.encrypted" ? await this.decryptWithBackup(e2ee, mx, l.chatId, ev) : { content: ev.content || {} };
+    if (!(content.file || content.url)) return { status: 404 };
+    let bytes;
+    try {
+      bytes = await this.fetchMedia(mx, content.file ? { file: content.file } : { url: content.url }, MAX_LINK_BYTES);
+    } catch (err) {
+      if (err.tooLarge) return { status: 413 };
+      throw err;
+    }
+    return { bytes, name: l.name, mimeType: l.mimeType };
+  }
+
+  // A large PDF goes over in parts of whole pages, each a complete PDF of its
+  // own, because some assistants drop a tool result of several megabytes
+  // (ChatGPT's connection closes). Pages are copied unchanged.
+  async pdfPart(meta, name, bytes, page, limit, format) {
+    let sp;
+    try {
+      sp = await PdfSplitter.open(bytes);
+    } catch (err) {
+      return {
+        meta: {
+          ...meta,
+          status: "too_large",
+          limit_bytes: limit,
+          note: `This PDF is ${mb(bytes.length)} and can't be split into pages (${err.message}). Call again with whole: true to get the whole file in one piece; some assistants can't take a result that large.`,
+        },
+      };
+    }
+    const first = Math.min(Math.max(1, Math.floor(Number(page) || 1)), sp.pageCount);
+    // Scanned pages go over as their pictures, which assistants take far larger than files.
+    if (format !== "pdf") {
+      const images = [];
+      let total = 0;
+      for (let i = first - 1; i < sp.pageCount; i++) {
+        let img = null;
         try {
-          const bytes = await this.fetchMedia(mx, src, MAX_INLINE_BYTES);
-          const mime = sniffImage(bytes);
-          if (mime) return { meta: { ...meta, shown: src === thumb ? "thumbnail" : "full image" }, image: { data: b64encode(bytes, { pad: true }), mimeType: mime } };
-        } catch (err) {
-          if (!err.tooLarge) throw err;
-        }
+          img = await sp.pageImage(i);
+        } catch {}
+        if (!img || (images.length && total + img.bytes.length > PAGE_IMAGE_BYTES)) break;
+        images.push(img);
+        total += img.bytes.length;
       }
-      return { meta: { ...meta, shown: "nothing", note: "The picture is too large or in a format that can't be shown here." } };
+      if (images.length) {
+        const last = first + images.length - 1;
+        const next = last < sp.pageCount ? last + 1 : null;
+        return {
+          meta: {
+            ...meta,
+            status: "ok",
+            sent: "page_images",
+            page_count: sp.pageCount,
+            pages: { first_page: first, last_page: last, bytes: total },
+            next_page: next,
+            note:
+              `This PDF is ${mb(bytes.length)}. Pages ${first}-${last} of ${sp.pageCount} are scans, so they come as the page pictures themselves (pixels unchanged), one image per page.` +
+              (next ? ` For the rest, call get_attachment again with page: ${next}.` : " This is the last page.") +
+              ` Pass format: "pdf" to get the pages as PDF files instead.`,
+          },
+          images: images.map((im) => ({ data: b64encode(im.bytes, { pad: true }), mimeType: im.mimeType })),
+        };
+      }
     }
-    if (kind === "audio") return { meta: { ...meta, note: "This is a voice or audio message; it can't be played here." } };
-    const mime = String(info.mimetype || "");
-    if (/^text\/|json|csv|xml/.test(mime) && (info.size ?? 0) <= MAX_TEXT_BYTES) {
-      const bytes = await this.fetchMedia(mx, main, MAX_TEXT_BYTES);
-      return { meta, text: new TextDecoder().decode(bytes) };
-    }
-    return { meta: { ...meta, note: "Only images and small text files can be opened here." } };
+    const part = sp.part(first, limit);
+    const next = part.last < sp.pageCount ? part.last + 1 : null;
+    const base = name.replace(/\.pdf$/i, "");
+    const partName = `${base} (pages ${part.first}-${part.last} of ${sp.pageCount}).pdf`;
+    return {
+      meta: {
+        ...meta,
+        status: "ok",
+        sent: "file_part",
+        page_count: sp.pageCount,
+        part: { first_page: part.first, last_page: part.last, bytes: part.bytes.length },
+        next_page: next,
+        note:
+          `This PDF is ${mb(bytes.length)}, too large to hand over in one piece, so it comes in parts of whole pages (each a complete PDF; pages unchanged). ` +
+          `This part holds pages ${part.first}-${part.last} of ${sp.pageCount}.` +
+          (next ? ` For the rest, call get_attachment again with page: ${next}.` : " This is the last part."),
+      },
+      file: { data: b64encode(part.bytes, { pad: true }), mimeType: "application/pdf", name: partName },
+    };
   }
 
   async fetchMedia(mx, src, maxBytes) {
@@ -1406,13 +1535,57 @@ const SEARCH_CHATS = 6;
 const SEARCH_PER_CHAT = 12;
 const SEARCH_ONE_CHAT = 40;
 const MAX_TEXT = 4000;
-const MAX_INLINE_BYTES = 1_500_000;
-const MAX_TEXT_BYTES = 200_000;
+// Pictures and files are handed over whole. The only limit guards memory: a
+// Worker has 128 MB, and a file takes several times its size while it is
+// decrypted, turned into base64 and sent. How big a file the assistant can
+// take is up to the assistant.
+export const VERSION = "0.7.0";
+// Download links for files: how long one works, and the largest file one may serve.
+const LINK_TTL_MS = 30 * 60 * 1000;
+const MAX_LINK_BYTES = 25_000_000;
+const MAX_ORIGINAL_BYTES = 10_000_000;
+// Largest PDF part handed over in one result: ChatGPT counts a file's bytes against its context, so parts stay small.
+const PDF_PART_BYTES = 500_000;
+// Scanned pages handed over as pictures per result (ChatGPT read single 3.2 MB pictures).
+const PAGE_IMAGE_BYTES = 3_000_000;
 const MAX_UPLOAD_BYTES = 1_500_000;
 const MAX_KEY_USERS = 600;
 const MAX_KEY_DEVICES = 40;
 
 // ---- attachments -------------------------------------------------------------
+const mb = (n) => `${(n / 1_000_000).toFixed(1).replace(/\.0$/, "")} MB`;
+
+// A type for a file whose message gave none, from its name.
+const MIME_BY_EXT = {
+  pdf: "application/pdf",
+  doc: "application/msword",
+  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  xls: "application/vnd.ms-excel",
+  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  ppt: "application/vnd.ms-powerpoint",
+  pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  txt: "text/plain",
+  md: "text/markdown",
+  csv: "text/csv",
+  json: "application/json",
+  zip: "application/zip",
+  mp4: "video/mp4",
+  mov: "video/quicktime",
+  mp3: "audio/mpeg",
+  m4a: "audio/mp4",
+  ogg: "audio/ogg",
+  amr: "audio/amr",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  png: "image/png",
+  gif: "image/gif",
+  webp: "image/webp",
+};
+export function guessMime(name) {
+  const ext = (/\.([A-Za-z0-9]{1,8})$/.exec(String(name || "")) || [])[1]?.toLowerCase();
+  return MIME_BY_EXT[ext] || "application/octet-stream";
+}
+
 function sniffImage(b) {
   if (b.length > 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return "image/jpeg";
   if (b.length > 8 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) return "image/png";
@@ -1440,15 +1613,29 @@ export function imageSize(b) {
   return {};
 }
 
-// Matrix encrypted attachments (v2): AES-256-CTR, SHA-256 of the ciphertext.
+// Matrix encrypted attachments: AES-256-CTR, SHA-256 of the ciphertext. v2
+// (and v1) count with the low 64 bits of the IV, the old v0 with all 128.
+// Beeper's "com.beeper.floe.v1" is segmented AES-GCM (see floe.js).
 export async function decryptAttachment(file, bytes) {
-  if (file.v && file.v !== "v2") throw new Error("unsupported attachment encryption");
-  const want = String(file.hashes?.sha256 || "").replace(/=+$/, "");
-  if (!want) throw new Error("attachment has no hash");
-  const got = b64encode(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)));
-  if (got !== want) throw new Error("attachment hash mismatch");
+  const v = typeof file.v === "string" ? file.v.trim().toLowerCase() : file.v === undefined || file.v === null ? "v2" : String(file.v);
+  const floe = v === "com.beeper.floe.v1";
+  if (!floe && !/^v[012]$/.test(v)) throw new Error(`unsupported attachment encryption version ${JSON.stringify(file.v)}`);
+  const norm = (h) => String(h || "").replace(/=+$/, "").replace(/-/g, "+").replace(/_/g, "/");
+  const want = norm(file.hashes?.sha256);
+  if (!want && !floe) throw new Error("attachment has no hash");
+  if (want) {
+    const got = b64encode(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)));
+    if (norm(got) !== want) throw new Error("attachment hash mismatch");
+  }
+  if (floe) {
+    if (!file.floe_key || !file.floe_header) throw new Error("attachment floe_key or floe_header missing");
+    return floeDecrypt(bytes, { key: b64decode(file.floe_key), header: b64decode(file.floe_header) });
+  }
+  if (!file.key?.k || !file.iv) throw new Error("attachment key or iv missing");
   const key = await crypto.subtle.importKey("raw", b64decode(file.key.k), "AES-CTR", false, ["decrypt"]);
-  return new Uint8Array(await crypto.subtle.decrypt({ name: "AES-CTR", counter: b64decode(file.iv), length: 64 }, key, bytes));
+  const iv = b64decode(file.iv);
+  if (iv.length !== 16) throw new Error("attachment iv has the wrong length");
+  return new Uint8Array(await crypto.subtle.decrypt({ name: "AES-CTR", counter: iv, length: v === "v0" ? 128 : 64 }, key, bytes));
 }
 
 export async function encryptAttachment(bytes) {

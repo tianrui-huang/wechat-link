@@ -201,7 +201,7 @@ The plugin loads common state in one batch at the start of a request. Typical se
 | `list_chats` | List recent chats and unread counts; filter by unread or network |
 | `get_messages` | Read and page back through one chat; each message has an ID |
 | `search_messages` | Search recent messages (encrypted messages are decrypted as needed) |
-| `get_attachment` | Open pictures, stickers, video covers or small text files |
+| `get_attachment` | Get an image or file from a message. Images are returned directly; other attachments include a download link valid for 30 minutes, plus their filename and type. Do not share download links. |
 | `send_message` | Send text, optionally quoting a message |
 | `send_file` | Download an image or file from a public HTTPS URL and send it (up to 1.5 MB) |
 | `react` | React with an emoji (shown on other networks, not in WeChat) |
@@ -241,6 +241,8 @@ Tests use a mock Beeper in `test/mock-world.mjs` for sign-in, Matrix and a libol
 | --- | --- |
 | `src/worker.js` | Worker entry point, routing, scheduled jobs and starting the listener |
 | `src/core.js` | Sign-in, recovery, sync, reading, writing, attachments, search and settings; testable in Node without Cloudflare |
+| `src/floe.js` | Read authorized Beeper segmented encrypted attachments |
+| `src/pdfsplit.js` | PDF page processing helper |
 | `src/olm.js` | WebCrypto-based Olm/Megolm and key backup decryption |
 | `src/e2ee.js` | Device keys, one-time keys, cross-signing and distributing room keys |
 | `src/ssss.js` | Matrix secret storage (recovery code) |
