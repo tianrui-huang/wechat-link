@@ -269,7 +269,18 @@ async function handleOne(core, msg) {
       return result(id, { tools: (await core.settings()).writeAvailable ? TOOLS : TOOLS.filter(t => t.annotations?.readOnlyHint === true) });
     case "tools/call": {
       try {
+        // beginRequest prefetches generation, grants, session and token together.
+        // Direct/internal callers that didn't prefetch get a fresh snapshot too.
+        if (!core.authorizationSnapshot) {
+          for (const key of ["settings", "rooms", "session", "mcpToken", "accessGeneration"]) core.storage.forget(key);
+          await core.storage.prefetch(["settings", "rooms", "session", "mcpToken", "accessGeneration"]);
+        }
+        await core.assertRequestCurrent({ fresh: false });
+        const generation = await core.accessGeneration();
         let out = await callTool(core, params.name, params.arguments || {});
+        // Do not return data from an obsolete authorization snapshot, including
+        // read results produced by a separate Durable Object. One batched read.
+        await core.checkAccessGeneration(generation);
         if (out && Array.isArray(out.content)) return result(id, { content: out.content, structuredContent: out.data, isError: false });
         // Where this call's time went, so a slow reply can be traced.
         if (out && typeof out === "object" && !Array.isArray(out) && TIMED_TOOLS.has(params.name)) out = { ...out, timing: core.timing() };

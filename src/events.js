@@ -3,6 +3,7 @@
 // subscriber's callback URL (Standard Webhooks HMAC-SHA256).
 // New messages are found by the sync (cron) and queued in storage, then
 // delivered with retries, so a failed delivery is tried again on later runs.
+import { networkKey } from "./core.js";
 import { b64decode, b64encode, canonicalJson, timingSafeEqual, utf8 } from "./util.js";
 
 export const EVENT_NAMES = ["message.received", "wechat.message.received"];
@@ -121,7 +122,8 @@ function checkSecret(secret) {
 const PRIVATE_HOST =
   /^(localhost|.*\.localhost|.*\.local|.*\.internal|0\.0\.0\.0|127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|\[?::1\]?$|\[?f[cd][0-9a-f]{2}:|\[?fe80:)/i;
 
-function checkUrl(raw, env) {
+export function checkUrl(raw, env) {
+  if (typeof raw !== "string" || raw.length > 2048) throw invalid("callback URL is missing or too long");
   let u;
   try {
     u = new URL(String(raw));
@@ -142,9 +144,9 @@ async function sign(secret, webhookId, timestamp, body) {
   return `v1,${b64encode(mac, { pad: true })}`;
 }
 
-async function post(sub, webhookId, bodyText) {
+async function signedPostOptions(sub, webhookId, bodyText) {
   const ts = Math.floor(Date.now() / 1000).toString();
-  return fetch(sub.url, {
+  return {
     method: "POST",
     redirect: "manual",
     signal: AbortSignal.timeout(DELIVERY_TIMEOUT_MS),
@@ -156,12 +158,17 @@ async function post(sub, webhookId, bodyText) {
       "X-MCP-Subscription-Id": sub.id,
     },
     body: bodyText,
-  });
+  };
+}
+
+async function post(sub, webhookId, bodyText) {
+  return fetch(sub.url, await signedPostOptions(sub, webhookId, bodyText));
 }
 
 async function verifyCallback(core, sub) {
   const verified = (await core.storage.get("eventVerified")) || {};
-  if (verified[sub.url] && Date.now() - verified[sub.url] < VERIFIED_FOR_MS) return;
+  const fingerprint = await sha256Hex(sub.secret);
+  if (verified[sub.url]?.fingerprint === fingerprint && Date.now() - verified[sub.url].at < VERIFIED_FOR_MS) return;
   const challenge = b64encode(crypto.getRandomValues(new Uint8Array(24)), { url: true });
   const webhookId = `msg_verification_${b64encode(crypto.getRandomValues(new Uint8Array(12)), { url: true })}`;
   let res;
@@ -183,8 +190,8 @@ async function verifyCallback(core, sub) {
     // plain-text echo
   }
   if (!timingSafeEqual(echoed, challenge)) throw rpcError(-32015, "callback did not echo the challenge", { reason: "challenge_failed" });
-  verified[sub.url] = Date.now();
-  for (const [u, t] of Object.entries(verified)) if (Date.now() - t > VERIFIED_FOR_MS) delete verified[u];
+  verified[sub.url] = { at: Date.now(), fingerprint };
+  for (const [u, v] of Object.entries(verified)) if (!v?.at || Date.now() - v.at > VERIFIED_FOR_MS) delete verified[u];
   await core.storage.put("eventVerified", verified);
 }
 
@@ -203,12 +210,25 @@ export async function subscribe(core, params = {}) {
   if (d.mode !== "webhook") throw invalid("delivery.mode must be webhook");
   const url = checkUrl(d.url, core.env);
   checkSecret(d.secret);
-  if (args.network && name === "message.received") {
+  let generation;
+  let allowed = false;
+  await core.locked(async () => {
+    await core.assertRequestCurrent();
+    core.storage.forget("settings");
+    core.storage.forget("rooms");
+    core.storage.forget("callbackApproved");
     const settings = await core.settings();
-    const ok = settings.networks.includes("*") || settings.networks.includes(args.network.toLowerCase());
-    if (!ok) throw invalid(`the ${args.network} network is not turned on in the plugin's settings`);
-  }
-  if (args.chat_id && !(await core.allowedRoomId(args.chat_id))) throw invalid("this chat is not allowed by owner");
+    const rooms = Object.values((await core.storage.get("rooms")) || {});
+    const targetNetwork = name === "wechat.message.received" ? "wechat" : args.network?.toLowerCase();
+    if (!rooms.some(room => core.roomAllowed(room, settings) && (!args.chat_id || room.id === args.chat_id) &&
+        (!targetNetwork || networkKey(room) === targetNetwork)))
+      throw invalid("no authorized chat matches this subscription");
+
+    generation = await core.accessGeneration({ fresh: true });
+    allowed = await core.callbackAllowed(url);
+    if (!allowed) await core.notePendingCallback(url);
+  });
+  if (!allowed) throw rpcError(-32015, "callback requires owner approval in /setup; retry after approval", { reason: "owner_approval_required" });
   const id = await subscriptionId(name, args, url);
   let ttl = DEFAULT_TTL_MS;
   if (params.ttlMs === null) ttl = MAX_TTL_MS;
@@ -216,8 +236,13 @@ export async function subscribe(core, params = {}) {
   const sub = { id, name, arguments: args, url, secret: d.secret, expiresAt: Date.now() + ttl };
   await verifyCallback(core, sub);
   await core.locked(async () => {
+    await core.assertRequestCurrent();
+    core.storage.forget("callbackApproved");
+    if (generation !== await core.accessGeneration({ fresh: true }) || !(await core.callbackAllowed(url)) ||
+        (args.chat_id && !(await core.allowedRoomId(args.chat_id, { fresh: true }))))
+      throw invalid("permissions changed during subscription; retry");
     const subs = (await core.storage.get("eventSubs")) || {};
-    for (const [k, s] of Object.entries(subs)) if (s.expiresAt < Date.now()) delete subs[k];
+    for (const [k, s] of Object.entries(subs)) if (s.expiresAt < Date.now() || !(await core.callbackAllowed(s.url))) delete subs[k];
     if (!subs[id] && Object.keys(subs).length >= MAX_SUBSCRIPTIONS) throw invalid("too many subscriptions");
     subs[id] = { ...(subs[id] || {}), ...sub, createdAt: subs[id]?.createdAt || Date.now() };
     await core.storage.put("eventSubs", subs);
@@ -238,7 +263,9 @@ export async function unsubscribe(core, params = {}) {
   }
   const id = await subscriptionId(name, args, url);
   await core.locked(async () => {
+    await core.assertRequestCurrent();
     const subs = (await core.storage.get("eventSubs")) || {};
+    await core.invalidateAccess();
     if (subs[id]) {
       delete subs[id];
       await core.storage.put("eventSubs", subs);
@@ -252,7 +279,7 @@ export async function unsubscribe(core, params = {}) {
 // Called by the sync (already holding the lock) with the new incoming messages.
 export async function enqueueMessages(core, messages) {
   if (!messages.length) return 0;
-  const subs = Object.values((await core.storage.get("eventSubs")) || {}).filter((s) => s.expiresAt > Date.now());
+  const subs = Object.values(await core.activeSubscriptions()).filter((s) => s.expiresAt > Date.now());
   if (!subs.length) return 0;
   const queue = (await core.storage.get("eventQueue")) || [];
   let added = 0;
@@ -272,6 +299,11 @@ export async function enqueueMessages(core, messages) {
   return added;
 }
 
+export function eventDataForSettings(data, settings) {
+  if (!settings.eventText) return { ...data, text: null, text_status: "omitted", context: [] };
+  return { ...data, context: settings.eventContext > 0 ? (data.context || []).slice(-settings.eventContext) : [] };
+}
+
 export function hasActiveSubscriptions(subs) {
   return Object.values(subs || {}).some((s) => s.expiresAt > Date.now());
 }
@@ -282,70 +314,83 @@ const CLAIM_MS = 90000; // a claimed event is tried again after this if its send
 
 export async function deliverEvents(core) {
   const now = Date.now();
-  const subs = (await core.storage.get("eventSubs")) || {};
+  let subs = await core.activeSubscriptions();
   let queue = (await core.storage.get("eventQueue")) || [];
   let due = [];
+  let prepared = [];
+  let generation;
   if (queue.some((q) => q.nextAt <= now)) {
-    // Claim what is due, so a second sender running at the same moment (the
-    // listener and the minute timer) skips it instead of sending it twice.
+    // Claim and authorize the entire batch under one lock. This avoids dozens
+    // of D1 lock round trips and prevents stale subscription snapshots.
     await core.locked(async () => {
+      for (const k of ["eventQueue", "eventSubs", "callbackApproved", "settings", "rooms", "accessGeneration"]) core.storage.forget(k);
       queue = (await core.storage.get("eventQueue")) || [];
       const t = Date.now();
       due = queue.filter((q) => q.nextAt <= t).slice(0, MAX_DELIVERIES_PER_RUN);
       if (!due.length) return;
+      subs = await core.activeSubscriptions();
+      const settings = await core.settings();
+      const rooms = (await core.storage.get("rooms")) || {};
+      generation = await core.accessGeneration();
+      prepared = due.map(q => {
+        const sub = subs[q.subId];
+        const room = Object.hasOwn(rooms, q.data.chat_id) ? rooms[q.data.chat_id] : null;
+        return { q, sub: sub && sub.expiresAt > t && core.roomAllowed(room, settings) ? sub : null,
+          data: eventDataForSettings(q.data, settings) };
+      });
       const claimed = new Set(due.map((q) => `${q.eventId}|${q.subId}`));
-      await core.storage.put(
-        "eventQueue",
-        queue.map((q) => (claimed.has(`${q.eventId}|${q.subId}`) ? { ...q, nextAt: t + CLAIM_MS } : q)),
-      );
+      await core.storage.put("eventQueue", queue.map(q => claimed.has(`${q.eventId}|${q.subId}`) ? { ...q, nextAt: t + CLAIM_MS } : q));
     });
   }
   const remove = new Set();
   const retry = new Map();
-  const goneSubs = new Set();
+  const goneSubs = new Map();
   let delivered = 0;
-  await Promise.all(
-    due.map(async (q) => {
+  const signed = await Promise.all(prepared.map(async ({ q, sub, data }) => {
+    const key = `${q.eventId}|${q.subId}`;
+    if (!sub) { remove.add(key); return null; }
+    const body = JSON.stringify({ eventId: q.eventId, name: q.name, timestamp: data.timestamp, data, cursor: null });
+    try { return { q, sub, opts: await signedPostOptions(sub, q.eventId, body) }; }
+    catch { remove.add(key); return null; }
+  }));
+  // This check comes after signing, immediately before initiating the batch.
+  // Once a network request starts, it cannot be recalled by later revocation.
+  if (prepared.length && generation !== await core.accessGeneration({ fresh: true })) {
+    remove.clear();
+    for (const q of due) retry.set(`${q.eventId}|${q.subId}`, { attempts: q.attempts, nextAt: 0 });
+  } else {
+    await Promise.all(signed.filter(Boolean).map(async ({ q, sub, opts }) => {
       const key = `${q.eventId}|${q.subId}`;
-      const sub = subs[q.subId];
-      if (!sub || sub.expiresAt < now || !(await core.allowedRoomId(q.data.chat_id, {fresh:true}))) return remove.add(key);
-      const body = JSON.stringify({ eventId: q.eventId, name: q.name, timestamp: q.data.timestamp, data: q.data, cursor: null });
       let status = 0;
       try {
-        const res = await post(sub, q.eventId, body);
+        const res = await fetch(sub.url, opts);
         status = res.status;
         await res.body?.cancel?.();
-      } catch {
-        status = 0;
-      }
-      if (status >= 200 && status < 300) {
-        delivered++;
-        return remove.add(key);
-      }
-      if (status === 410) {
-        goneSubs.add(q.subId);
-        return remove.add(key);
-      }
+      } catch { status = 0; }
+      if (status >= 200 && status < 300) { delivered++; return remove.add(key); }
+      if (status === 410) { goneSubs.set(q.subId, { sub, generation }); return remove.add(key); }
       if (status === 413) return remove.add(key);
       const attempts = q.attempts + 1;
       if (attempts >= MAX_ATTEMPTS) return remove.add(key);
       retry.set(key, { attempts, nextAt: now + Math.min(60, 2 ** (attempts - 1)) * 60000 });
-    }),
-  );
+    }));
+  }
   if (remove.size || retry.size || goneSubs.size || Object.values(subs).some((s) => s.expiresAt < now)) {
     await core.locked(async () => {
       const fresh = (await core.storage.get("eventQueue")) || [];
+      const liveGeneration = await core.accessGeneration({ fresh: true });
       const kept = [];
       for (const q of fresh) {
         const key = `${q.eventId}|${q.subId}`;
-        if (remove.has(key) || goneSubs.has(q.subId)) continue;
+        if (remove.has(key) || (goneSubs.has(q.subId) && goneSubs.get(q.subId).generation === liveGeneration)) continue;
         kept.push(retry.has(key) ? { ...q, ...retry.get(key) } : q);
       }
       await core.storage.put("eventQueue", kept);
       const s2 = (await core.storage.get("eventSubs")) || {};
       let changed = false;
       for (const [k, s] of Object.entries(s2)) {
-        if (goneSubs.has(k) || s.expiresAt < Date.now()) {
+        const gone = goneSubs.get(k);
+        if ((gone && gone.generation === liveGeneration && s.secret === gone.sub.secret && s.expiresAt === gone.sub.expiresAt) || s.expiresAt < Date.now()) {
           delete s2[k];
           changed = true;
         }

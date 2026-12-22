@@ -44,6 +44,7 @@ export async function route(request, env, core, { claimCode } = {}) {
     const bearer = header.startsWith("Bearer ") ? header.slice(7) : "";
     const ok = timingSafeEqual(bearer, token) || (parts[1] !== undefined && timingSafeEqual(parts[1], token));
     if (!ok) return new Response("unauthorized", { status: 401, headers: { "WWW-Authenticate": "Bearer" } });
+    core.requestToken = token;
     return handleMcpRequest(request, core);
   }
 
@@ -126,6 +127,22 @@ async function handleSetup(request, core, url, claimCode) {
         message = `已保存 ${chosen.length} 个对话的白名单。未选择的对话拒绝访问。`;
         break;
       }
+      case "rotate_token":
+        await core.locked(() => core.rotateMcpToken());
+        connectorUrl = `${url.origin}/mcp/${await core.mcpToken()}`;
+        message = "已更换 MCP 密钥，旧连接地址、订阅、下载链接及回调授权已撤销。";
+        break;
+      case "callbacks":
+        message = "请确认完整回调地址确实属于你使用的助手，再批准。";
+        break;
+      case "approve_callback":
+        await core.locked(() => core.approveCallback(form.get("callback_url")));
+        message = "已授权回调接收方，请在助手中重试订阅。";
+        break;
+      case "revoke_callback":
+        await core.locked(() => core.revokeCallback(form.get("callback_url")));
+        message = "已撤销回调接收方及其订阅。";
+        break;
       case "clear_subs":
         await core.locked(() => core.clearEventSubscriptions());
         message = "已清空所有新消息订阅和待发队列。";
@@ -159,6 +176,7 @@ async function handleSetup(request, core, url, claimCode) {
       status.ownerRooms = await core.ownerRooms();
       status.allowedChats = (await core.settings()).allowedChats;
     }
+    if (["callbacks", "approve_callback", "revoke_callback"].includes(form.get("action"))) status.callbacks = await core.ownerCallbacks();
     return html({ status, authenticated: true, message, connectorUrl });
   } catch (err) {
     return html({ status: await core.status(), authenticated: true, error: err.message }, 400);

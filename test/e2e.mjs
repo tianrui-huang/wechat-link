@@ -252,6 +252,11 @@ try {
   const hookUrl = `http://127.0.0.1:${hookServer.address().port}/hook`;
   const init2 = await mcp("initialize", { protocolVersion: "2025-06-18" });
   assert.ok(init2.body.result.capabilities.events);
+  const denied = await mcp("events/subscribe", { name: "wechat.message.received", arguments: {}, delivery: { mode: "webhook", url: hookUrl, secret } });
+  assert.equal(denied.body.error?.data?.reason, "owner_approval_required");
+  assert.equal(hooks.length, 0);
+  const approved = await setup({action: "approve_callback", callback_url: hookUrl});
+  assert.equal(approved.kind, "msg", approved.text);
   const sub = await mcp("events/subscribe", { name: "wechat.message.received", arguments: {}, delivery: { mode: "webhook", url: hookUrl, secret }, cursor: null });
   assert.match(sub.body.result?.id || "", /^sub_/, JSON.stringify(sub.body));
   assert.equal(hooks[0].j.type, "verification");

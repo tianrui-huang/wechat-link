@@ -4,7 +4,7 @@ import { BeeperLoginApi, MatrixClient, endpoints } from "./matrix.js";
 import { E2EE, ALGORITHMS } from "./e2ee.js";
 import { decodeRecoveryKey, checkKey, readSecret, findWorkingKeyId } from "./ssss.js";
 import { b64decode, b64encode, timingSafeEqual, utf8 } from "./util.js";
-import { enqueueMessages, deliverEvents, eventsStatus, hasActiveSubscriptions } from "./events.js";
+import { enqueueMessages, deliverEvents, eventsStatus, hasActiveSubscriptions, checkUrl, eventDataForSettings } from "./events.js";
 import { CachedStorage } from "./cached-storage.js";
 import { floeDecrypt } from "./floe.js";
 import { PdfSplitter } from "./pdfsplit.js";
@@ -51,7 +51,7 @@ const RECENT_KEEP = 10; // recent lines kept per chat for event context
 const MAX_EVENT_DECRYPTS = 40; // per sync, to stay inside the CPU limit
 const EVENT_TEXT_MAX = 1000;
 const CONTEXT_TEXT_MAX = 300;
-const COMMON_KEYS = ["session", "settings", "rooms", "mcpToken", "setupPassword", "syncSchema", "nextBatch", "eventSubs", "listenerAt", "lastSyncAt"];
+const COMMON_KEYS = ["session", "settings", "rooms", "mcpToken", "setupPassword", "syncSchema", "nextBatch", "eventSubs", "listenerAt", "lastSyncAt", "accessGeneration"];
 const UNREAD_SCAN = 30; // most messages counted per chat; more shows as unread_more
 const UNREAD_FETCHES = 20; // chats whose unread count one list_chats may look up
 
@@ -142,6 +142,7 @@ export class BeeperCore {
     this.resetTiming();
     await this.storage.prefetch([...COMMON_KEYS, ...extraKeys]);
     this.step("prefetch");
+    this.authorizationSnapshot = true;
   }
 
   step(name) {
@@ -244,7 +245,95 @@ export class BeeperCore {
   }
 
   async mcpToken() {
-    return this.env.MCP_TOKEN || (await this.storage.get("mcpToken")) || null;
+    return (await this.storage.get("mcpToken")) || this.env.MCP_TOKEN || null;
+  }
+
+  // A new generation invalidates pending operations that started before an
+  // owner changed permissions. Keep it in shared storage, not process memory.
+  async accessGeneration({ fresh = false } = {}) {
+    if (fresh) this.storage.forget("accessGeneration");
+    return (await this.storage.get("accessGeneration")) || "";
+  }
+
+  async invalidateAccess() {
+    await this.storage.put("accessGeneration", crypto.randomUUID());
+  }
+
+  async rotateMcpToken() {
+    await this.invalidateAccess();
+    await this.storage.put("mcpToken", hex(crypto.getRandomValues(new Uint8Array(32))));
+    await this.clearEventSubscriptions();
+    await this.storage.delete("downloads");
+    await this.storage.delete("callbackApproved");
+    await this.storage.delete("callbackPending");
+    await this.storage.delete("eventVerified");
+    await this.invalidateAccess();
+    return this.mcpToken();
+  }
+
+  async assertRequestCurrent({ fresh = true } = {}) {
+    if (this.requestToken === undefined) return; // internal calls and unit tests
+    if (fresh) this.storage.forget("mcpToken");
+    if (!timingSafeEqual(this.requestToken, (await this.mcpToken()) || ""))
+      throw new Error("MCP credential was revoked; reconnect using the new URL");
+  }
+
+  async checkAccessGeneration(generation) {
+    for (const key of ["mcpToken", "accessGeneration"]) this.storage.forget(key);
+    await this.storage.prefetch(["mcpToken", "accessGeneration"]);
+    await this.assertRequestCurrent({ fresh: false });
+    if (generation !== await this.accessGeneration()) throw new Error("permissions changed while this request was running; retry");
+  }
+
+  async callbackAllowed(url) {
+    return ((await this.storage.get("callbackApproved")) || []).includes(url);
+  }
+
+  async notePendingCallback(url) {
+    const now = Date.now();
+    const pending = ((await this.storage.get("callbackPending")) || [])
+      .filter(v => v.url !== url && v.at > now - 86400000);
+    await this.storage.put("callbackPending", [...pending, { url, at: now }].slice(-20));
+  }
+
+  async ownerCallbacks() {
+    return { approved: (await this.storage.get("callbackApproved")) || [],
+      pending: ((await this.storage.get("callbackPending")) || []).filter(v => v.at > Date.now() - 86400000).map(v => v.url) };
+  }
+
+  async approveCallback(raw) {
+    const url = checkUrl(raw, this.env);
+    const approved = (await this.storage.get("callbackApproved")) || [];
+    if (!approved.includes(url)) {
+      if (approved.length >= 20) throw new Error("too many approved callbacks");
+      // Do not re-activate old, unapproved subscriptions from earlier versions.
+      await this.revokeCallback(url);
+      await this.storage.put("callbackApproved", [...approved, url]);
+    }
+    await this.storage.put("callbackPending", ((await this.storage.get("callbackPending")) || []).filter(v => v.url !== url));
+  }
+
+  async revokeCallback(raw) {
+    const url = checkUrl(raw, this.env);
+    await this.invalidateAccess();
+    const approved = (await this.storage.get("callbackApproved")) || [];
+    await this.storage.put("callbackApproved", approved.filter(v => v !== url));
+    const subs = (await this.storage.get("eventSubs")) || {};
+    const removed = new Set(Object.keys(subs).filter(k => subs[k].url === url));
+    await this.storage.put("eventSubs", Object.fromEntries(Object.entries(subs).filter(([k]) => !removed.has(k))));
+    const queue = (await this.storage.get("eventQueue")) || [];
+    await this.storage.put("eventQueue", queue.filter(q => !removed.has(q.subId)));
+    const verified = (await this.storage.get("eventVerified")) || {};
+    delete verified[url];
+    await this.storage.put("eventVerified", verified);
+    await this.storage.put("callbackPending", ((await this.storage.get("callbackPending")) || []).filter(v => v.url !== url));
+    await this.invalidateAccess();
+  }
+
+  async activeSubscriptions() {
+    const subs = (await this.storage.get("eventSubs")) || {};
+    const approved = (await this.storage.get("callbackApproved")) || [];
+    return Object.fromEntries(Object.entries(subs).filter(([, sub]) => approved.includes(sub.url)));
   }
 
   async status() {
@@ -320,6 +409,7 @@ export class BeeperCore {
       }
     }
     await this.resetCryptoState();
+    if (previous) await this.rotateMcpToken();
     await this.storage.put("session", { userId: login.user_id, deviceId: login.device_id, accessToken: login.access_token });
 
     const e2ee = await this.e2ee();
@@ -330,6 +420,7 @@ export class BeeperCore {
   }
 
   async resetCryptoState() {
+    await this.invalidateAccess();
     const keys = [
       "session",
       "account",
@@ -341,13 +432,13 @@ export class BeeperCore {
       "lastSyncAt",
       "backupTried",
       "sskPub",
-      "eventSubs", "eventQueue", "downloads",
+      "eventSubs", "eventQueue", "downloads", "callbackApproved", "callbackPending", "eventVerified", "listenerAt",
     ];
     for (const k of keys) await this.storage.delete(k);
     const old = (await this.storage.get("settings")) || {};
     await this.storage.put("settings", { ...old, allowedChats: [], allowSend: false });
     if (this.storage.list) {
-      for (const prefix of ["olmsess:", "igs:", "ogs:", "recent:"]) {
+      for (const prefix of ["olmsess:", "igs:", "ogs:", "recent:", "devcache:"]) {
         const m = await this.storage.list({ prefix });
         for (const k of m.keys()) await this.storage.delete(k);
       }
@@ -355,6 +446,10 @@ export class BeeperCore {
   }
 
   async logout() {
+    return this.locked(() => this._logout());
+  }
+
+  async _logout() {
     const s = await this.session();
     if (s) {
       try {
@@ -364,6 +459,7 @@ export class BeeperCore {
       }
     }
     await this.resetCryptoState();
+    await this.rotateMcpToken();
     return { loggedOut: true };
   }
 
@@ -451,7 +547,7 @@ export class BeeperCore {
     const schemaOk = (await this.storage.get("syncSchema")) === SYNC_SCHEMA;
     const since = schemaOk ? await this.storage.get("nextBatch") : null;
     // With event subscriptions, fetch more of each chat's new messages so none is missed between syncs.
-    const watching = !!since && hasActiveSubscriptions(await this.storage.get("eventSubs"));
+    const watching = !!since && hasActiveSubscriptions(await this.activeSubscriptions());
     const resp = await mx.get("/sync", { filter: watching ? WATCH_FILTER : SYNC_FILTER, timeout: 0, since: since || undefined });
     return this._applySync(resp, { s, mx, since, schemaOk, watching });
   }
@@ -461,7 +557,7 @@ export class BeeperCore {
   // assistant is subscribed to new-message events.
   async realtimeWanted() {
     if (!(await this.session())) return false;
-    if (!hasActiveSubscriptions(await this.storage.get("eventSubs"))) return false;
+    if (!hasActiveSubscriptions(await this.activeSubscriptions())) return false;
     const settings = await this.settings();
     const rooms = (await this.storage.get("rooms")) || {};
     return Object.values(rooms).some((r) => this.roomAllowed(r, settings));
@@ -715,6 +811,7 @@ export class BeeperCore {
   }
 
   async saveSettings({ networks, allowedChats, allowSend, eventText, eventContext }) {
+    await this.invalidateAccess();
     const old = (await this.storage.get("settings")) || {};
     const ctx = eventContext === undefined ? old.eventContext : Math.min(10, Math.max(0, Number(eventContext) || 0));
     await this.storage.put("settings", {
@@ -731,10 +828,10 @@ export class BeeperCore {
     const canRead = (id) => typeof id === "string" && Object.hasOwn(rooms, id) && this.roomAllowed(rooms[id], settings);
     if (this.storage.list) {
       for (const k of (await this.storage.list({prefix:"recent:"})).keys())
-        if (!canRead(k.slice("recent:".length))) await this.storage.delete(k);
+        if (!settings.eventText || !canRead(k.slice("recent:".length))) await this.storage.delete(k);
     }
     const queue = await this.storage.get("eventQueue");
-    if (queue) await this.storage.put("eventQueue", queue.filter(q => canRead(q.data?.chat_id)));
+    if (queue) await this.storage.put("eventQueue", queue.filter(q => canRead(q.data?.chat_id)).map(q => ({ ...q, data: eventDataForSettings(q.data, settings) })));
     const subs = await this.storage.get("eventSubs");
     if (subs) {
       const hasAllowedRoom = settings.allowedChats.length > 0 && (!Object.keys(rooms).length || Object.values(rooms).some((r) => this.roomAllowed(r, settings)));
@@ -751,15 +848,18 @@ export class BeeperCore {
     }
     const downloads = await this.storage.get("downloads");
     if (downloads) await this.storage.put("downloads", Object.fromEntries(Object.entries(downloads).filter(([, v]) => canRead(v.chatId))));
+    await this.invalidateAccess();
     return settings;
   }
 
   async clearEventSubscriptions() {
+    await this.invalidateAccess();
     await this.storage.delete("eventSubs");
     await this.storage.delete("eventQueue");
     if (this.storage.list) {
       for (const k of (await this.storage.list({ prefix: "recent:" })).keys()) await this.storage.delete(k);
     }
+    await this.invalidateAccess();
   }
 
   // Owner-selected grants are deny-by-default. Network filtering is an additional
@@ -1044,6 +1144,9 @@ export class BeeperCore {
   // anything) as an embedded resource with its name and type, for the
   // assistant to open itself. meta.status is ok, too_large or damaged.
   async getAttachment({ chatId, messageId, page, whole, partBytes, format, delivery }) {
+    const generation = await this.accessGeneration({ fresh: true });
+    this.storage.forget("settings");
+    this.storage.forget("rooms");
     const { room } = await this.chat(chatId);
     const mx = await this.matrix();
     const e2ee = await this.e2ee();
@@ -1065,7 +1168,7 @@ export class BeeperCore {
     // Files (anything but a picture) go over as a real file: a short-lived
     // download link, so no file's bytes sit inside the tool result.
     const isPictureKind = kind === "image" || kind === "sticker";
-    if (delivery === "link" || (delivery !== "inline" && !isPictureKind)) return this.linkFor(meta, chatId, messageId, info);
+    if (delivery === "link" || (delivery !== "inline" && !isPictureKind)) return this.linkFor(meta, chatId, messageId, info, generation);
     const tooLarge = () => ({
       meta: {
         ...meta,
@@ -1096,30 +1199,35 @@ export class BeeperCore {
 
   // A download link for one message's attachment: an unguessable token that
   // works for LINK_TTL_MS. Nothing is downloaded until the link is opened.
-  async linkFor(meta, chatId, messageId, info) {
-    if ((meta.size ?? 0) > MAX_LINK_BYTES)
-      return { meta: { ...meta, status: "too_large", limit_bytes: MAX_LINK_BYTES, note: `This file is larger than the ${mb(MAX_LINK_BYTES)} that can be passed on (it is ${mb(meta.size)}).` } };
-    const token = b64encode(crypto.getRandomValues(new Uint8Array(24)), { url: true });
-    const now = Date.now();
-    const links = Object.fromEntries(Object.entries((await this.storage.get("downloads")) || {}).filter(([, v]) => v.exp > now).slice(-200));
-    const name = meta.name || "attachment";
-    const mimeType = info.mimetype || guessMime(name);
-    links[token] = { chatId, messageId, exp: now + LINK_TTL_MS, name, mimeType };
-    await this.storage.put("downloads", links);
-    return {
-      meta: {
-        ...meta,
-        status: "ok",
-        sent: "link",
-        expires_at: new Date(now + LINK_TTL_MS).toISOString(),
-        note: `The original file, unchanged, as a download link that works for ${Math.round(LINK_TTL_MS / 60000)} minutes. Download it and open it yourself; call get_attachment again for a fresh link.`,
-      },
-      link: { path: `/files/${token}/${encodeURIComponent(name)}`, name, mimeType, size: meta.size },
-    };
+  async linkFor(meta, chatId, messageId, info, generation = undefined) {
+    return this.locked(async () => {
+      await this.assertRequestCurrent();
+      if ((generation !== undefined && generation !== await this.accessGeneration({ fresh: true })) || !(await this.allowedRoomId(chatId, { fresh: true }))) throw new Error("chat permissions changed; retry");
+      if ((meta.size ?? 0) > MAX_LINK_BYTES)
+        return { meta: { ...meta, status: "too_large", limit_bytes: MAX_LINK_BYTES, note: `This file is larger than the ${mb(MAX_LINK_BYTES)} that can be passed on (it is ${mb(meta.size)}).` } };
+      const token = b64encode(crypto.getRandomValues(new Uint8Array(24)), { url: true });
+      const now = Date.now();
+      const links = Object.fromEntries(Object.entries((await this.storage.get("downloads")) || {}).filter(([, v]) => v.exp > now).slice(-200));
+      const name = meta.name || "attachment";
+      const mimeType = info.mimetype || guessMime(name);
+      links[token] = { chatId, messageId, exp: now + LINK_TTL_MS, name, mimeType };
+      await this.storage.put("downloads", links);
+      return {
+        meta: {
+          ...meta,
+          status: "ok",
+          sent: "link",
+          expires_at: new Date(now + LINK_TTL_MS).toISOString(),
+          note: `The original file, unchanged, as a download link that works for ${Math.round(LINK_TTL_MS / 60000)} minutes. Download it and open it yourself; call get_attachment again for a fresh link.`,
+        },
+        link: { path: `/files/${token}/${encodeURIComponent(name)}`, name, mimeType, size: meta.size },
+      };
+    });
   }
 
   // The file behind a download link: { bytes, name, mimeType }, or { status } when the link is unknown, expired or too big.
   async download(token) {
+    const generation = await this.accessGeneration({ fresh: true });
     const links = (await this.storage.get("downloads")) || {};
     const l = links[token];
     if (!l || l.exp <= Date.now() || !(await this.allowedRoomId(l.chatId, {fresh:true}))) return { status: 404 };
@@ -1135,6 +1243,8 @@ export class BeeperCore {
       if (err.tooLarge) return { status: 413 };
       throw err;
     }
+    this.storage.forget("downloads");
+    if (generation !== await this.accessGeneration({ fresh: true }) || !(await this.storage.get("downloads"))?.[token] || !(await this.allowedRoomId(l.chatId, { fresh: true }))) return { status: 404 };
     return { bytes, name: l.name, mimeType: l.mimeType };
   }
 

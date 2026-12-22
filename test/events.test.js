@@ -61,6 +61,7 @@ test("MCP events: subscribe, signed delivery of new incoming messages only, retr
   const rx = await startReceiver(secret);
   try {
     const core = await readyCore(world);
+    await core.approveCallback(rx.url);
 
     const init = await rpc(core, "initialize", { protocolVersion: "2025-06-18" });
     assert.ok(init.result.capabilities.events);
@@ -169,6 +170,7 @@ test("realtime listener: long-poll delivers within a second, and never twice whe
   const rx = await startReceiver(secret);
   try {
     const core = await readyCore(world);
+    await core.approveCallback(rx.url);
     assert.equal(await core.realtimeWanted(), false);
     assert.deepEqual(await core.pollOnce(), { stop: "idle" }, "no subscriber: the listener stays off");
     const r = await rpc(core, "events/subscribe", { name: "wechat.message.received", arguments: {}, delivery: { mode: "webhook", url: rx.url, secret } });
@@ -230,6 +232,7 @@ test("MCP events: with message text turned off, the event carries ids and sender
   const rx = await startReceiver(secret);
   try {
     const core = await readyCore(world);
+    await core.approveCallback(rx.url);
     await core.saveSettings({ eventText: false });
     const st = await core.status();
     assert.equal(st.eventText, false);

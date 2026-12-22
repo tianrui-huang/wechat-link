@@ -133,6 +133,18 @@ ${settingsForm(st, pw)}
 <button>查看并选择对话</button></form>
 ${roomList}
 
+<form method="post"><input type="hidden" name="action" value="rotate_token">
+<h2>更换 MCP 密钥</h2>${pw}
+<p>旧连接地址立即失效，撤销所有订阅、回调授权及下载链接；保留 Beeper 登录与对话白名单。</p>
+<button>更换密钥</button></form>
+
+<form method="post"><input type="hidden" name="action" value="callbacks">
+<h2>新消息回调接收方（默认拒绝）</h2>${pw}
+<p>先在助手中发起订阅；未授权的完整地址会出现在待审批列表，不会收到任何请求。确认地址属于你的助手后再批准，并重试订阅。</p>
+<button>查看回调授权</button></form>
+${st.callbacks ? `<h3>待审批（24 小时内）</h3>${st.callbacks.pending.length ? st.callbacks.pending.map(url => `<form method="post"><input type="hidden" name="action" value="approve_callback"><input type="hidden" name="callback_url" value="${esc(url)}">${pw}<p><code>${esc(url)}</code></p><button>批准此完整地址</button></form>`).join("") : "<p>暂无待审批地址</p>"}
+<h3>已授权</h3>${st.callbacks.approved.length ? st.callbacks.approved.map(url => `<form method="post"><input type="hidden" name="action" value="revoke_callback"><input type="hidden" name="callback_url" value="${esc(url)}">${pw}<p><code>${esc(url)}</code></p><button>撤销此地址</button></form>`).join("") : "<p>暂无已授权地址</p>"}
+<form method="post"><input type="hidden" name="action" value="approve_callback">${pw}<label>仅当已通过可信渠道核实完整地址时可手工授权<input name="callback_url" type="url" required></label><button>批准</button></form>` : ""}
 <form method="post"><input type="hidden" name="action" value="clear_subs">
 <h2>清空新消息订阅</h2>${pw}
 <p>立即撤销所有 AI 助手的新消息 Webhook 订阅并清空待发队列（不影响登录状态）。</p>

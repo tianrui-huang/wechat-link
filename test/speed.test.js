@@ -50,7 +50,7 @@ test("send_message: the second send skips member and device lookups, and reports
     assert.equal(world.bridged.at(-1).content.body, "第二条");
     assert.equal(world.phoneRead.at(-1).body, "第二条");
     assert.ok("encrypt" in second.timing.steps_ms && !("lock" in second.timing.steps_ms), JSON.stringify(second.timing));
-    assert.ok(second.timing.storage_queries <= 3, `few storage queries: ${JSON.stringify(second.timing)}`);
+    assert.ok(second.timing.storage_queries <= 5, `few storage queries including final authorization check: ${JSON.stringify(second.timing)}`);
     assert.equal(second.timing.lock_wait_ms || 0, 0, "the fast path takes no lock");
     assert.equal(second.timing.beeper_requests, 1, "one request to Beeper: the send itself");
   } finally {
