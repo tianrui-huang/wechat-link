@@ -56,7 +56,7 @@ async function setup(fields, { raw = false } = {}) {
     body: params,
   });
   const html = await r.text();
-  const url = html.match(/<code>([^<]*)<\/code>/)?.[1];
+  const url = html.match(/<code>(https?:\/\/[^<]+\/mcp\/[0-9a-f]{64})<\/code>/)?.[1];
   if (url) return { status: r.status, connectorUrl: url };
   const msg = html.match(/<p class="(msg|err)">([^<]*)<\/p>/);
   return { status: r.status, kind: msg?.[1], text: msg?.[2] };
