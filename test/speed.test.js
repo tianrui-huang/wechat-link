@@ -5,11 +5,12 @@ import { handleMcpRequest, prefetchKeysFor } from "../src/mcp.js";
 import { createWorld, MemoryStorage, EMAIL, LOGIN_CODE, WX_ROOM } from "./mock-world.mjs";
 
 async function readyCore(world, storage = new MemoryStorage()) {
-  const env = { BEEPER_API_URL: world.url, HOMESERVER_URL: world.url, NETWORK: "wechat", ALLOW_HTTP_FETCH: "1" };
+  const env = { BEEPER_API_URL: world.url, HOMESERVER_URL: world.url, NETWORK: "wechat", ALLOW_MCP_WRITE: "1", ALLOW_HTTP_FETCH: "1" };
   const core = new BeeperCore({ storage, env });
   await core.loginStart(EMAIL);
   await core.loginCode(LOGIN_CODE);
   await core.useRecoveryCode(world.recoveryKey);
+  await core.saveSettings({ allowedChats: [WX_ROOM] });
   await core.listChats();
   await core.saveSettings({ networks: ["wechat"], allowSend: true });
   return core;

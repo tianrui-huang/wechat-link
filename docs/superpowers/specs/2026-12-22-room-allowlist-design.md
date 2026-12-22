@@ -1,0 +1,6 @@
+# Scope: owner-selected chat allowlist
+The owner wants a Dot to watch a single WeChat class group without allowing it to read any other conversation. Prefer a server-side allowlist over a subscription filter or a prompt, because a shared MCP token can call the read tools directly. Keep the upstream Beeper Cloud architecture. This does not prevent Beeper itself or the Worker device from receiving account-wide metadata/keys.
+
+Default deny (including migration from an older configuration). Owner authenticates at /setup, syncs room metadata, selects rooms by stable IDs, and saves. Only the selected rooms on enabled networks may appear in list/search/read/attachment results and notifications (including retry queues); empty selection means no chat access. The sending switch remains owner-controlled and off for the intended deployment. Token holders cannot change grants. Old attachment links and queued events must be checked again. Avoid exposing unselected room names in public setup or MCP status. Keep deployment and real account login out of scope.
+
+Verification: tests for zero/one-room access, explicit forbidden IDs (same network), unscoped search, broad or forbidden event subscriptions, stale events and file links, setup authorization, and upstream regression. No real account data.

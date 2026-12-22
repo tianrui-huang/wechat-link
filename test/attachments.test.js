@@ -79,6 +79,7 @@ async function readyCore(world) {
   await core.loginStart(EMAIL);
   await core.loginCode(LOGIN_CODE);
   await core.useRecoveryCode(world.recoveryKey);
+  await core.saveSettings({ allowedChats: [WX_ROOM] });
   return core;
 }
 

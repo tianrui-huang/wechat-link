@@ -2,7 +2,7 @@
 
 Connect your WeChat chats in Beeper (or WhatsApp, Telegram and other bridged chats) to AI assistants like Claude and ChatGPT. This remote MCP server runs on your own free Cloudflare Workers account. No server to rent or computer to leave on.
 
-[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/zaidiqiu/wechat-link)
+> **Room-allowlist edition:** fail closed. No chat is accessible until the owner uses the password-protected room selector in /setup and grants exact conversations. Chat listing, reading, search, attachments and event delivery are restricted to allowed rooms AND enabled networks. Writes are hidden/disabled unless the deployment owner explicitly enables the server variable ALLOW_MCP_WRITE=1 and the setup sending switch. Deploy this branch, not the upstream one-click button or release. The underlying Beeper Cloud device still has account-wide keys and metadata; this constrains MCP access, not Beeper itself. Prior disclosures cannot be revoked. The rest of this README describes the upstream project for reference.
 
 中文：[README.md](README.md) · License: [MIT](LICENSE)
 
@@ -100,7 +100,8 @@ All three methods provide the same core features. They differ in prerequisites, 
 ### Method 2: CLI script (for changing the code)
 
 ```bash
-git clone https://github.com/zaidiqiu/wechat-link.git
+git clone <your fork URL>
+git switch room-allowlist
 cd wechat-link
 npm install
 npm run setup

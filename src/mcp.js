@@ -222,7 +222,7 @@ async function callTool(core, name, args = {}) {
     case "mark_read":
       return core.markRead({ chatId: str(args.chat_id, "chat_id"), messageId: args.message_id });
     case "beeper_status":
-      return core.status();
+      return core.scopedStatus();
     default:
       throw Object.assign(new Error(`unknown tool ${name}`), { rpcCode: -32602 });
   }
@@ -260,13 +260,13 @@ async function handleOne(core, msg) {
         capabilities: { tools: { listChanged: false }, events: {} },
         serverInfo: { name: "wechat-link", title: "Beeper chats (WeChat and more)", version: "0.7.0" },
         instructions:
-          "Access to the user's chats bridged through Beeper (WeChat by default; the owner picks networks on the setup page): list, read, search and open attachments; send text and files, react, unsend and mark as read. New incoming messages are offered as the event message.received (and wechat.message.received) with webhook delivery.",
+          "Read only the specific chats that the owner has allowed. Write tools require explicit server and owner settings. Incoming message events are restricted by the same allowlist.",
       });
     }
     case "ping":
       return result(id, {});
     case "tools/list":
-      return result(id, { tools: TOOLS });
+      return result(id, { tools: (await core.settings()).writeAvailable ? TOOLS : TOOLS.filter(t => t.annotations?.readOnlyHint === true) });
     case "tools/call": {
       try {
         let out = await callTool(core, params.name, params.arguments || {});

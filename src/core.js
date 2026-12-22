@@ -272,6 +272,7 @@ export class BeeperCore {
       networksSeen: Object.values(byNetwork).sort((a, b) => b.chats - a.chats),
       allowedNetworks: settings.networks,
       sendingEnabled: settings.allowSend,
+      writeAvailable: settings.writeAvailable,
       eventText: settings.eventText,
       eventContext: settings.eventContext,
       lastSync: (await this.storage.get("lastSyncAt")) || null,
@@ -339,10 +340,13 @@ export class BeeperCore {
       "lastSyncAt",
       "backupTried",
       "sskPub",
+      "eventSubs", "eventQueue", "downloads",
     ];
     for (const k of keys) await this.storage.delete(k);
+    const old = (await this.storage.get("settings")) || {};
+    await this.storage.put("settings", { ...old, allowedChats: [], allowSend: false });
     if (this.storage.list) {
-      for (const prefix of ["olmsess:", "igs:", "ogs:"]) {
+      for (const prefix of ["olmsess:", "igs:", "ogs:", "recent:"]) {
         const m = await this.storage.list({ prefix });
         for (const k of m.keys()) await this.storage.delete(k);
       }
@@ -542,7 +546,7 @@ export class BeeperCore {
       }
       // A membership change means a different set of devices to share keys with.
       if (since && (r.timeline?.events || []).some((ev) => ev.type === "m.room.member")) staleDevices.add(roomId);
-      if (watching && isNetwork(room, settings.networks)) {
+      if (watching && this.roomAllowed(room, settings)) {
         const lines = [];
         for (const ev of r.timeline?.events || []) {
           if (!MESSAGE_TYPES.includes(ev.type) || isBotUser(ev.sender)) continue;
@@ -687,7 +691,9 @@ export class BeeperCore {
     const st = (await this.storage.get("settings")) || {};
     return {
       networks: parseNetworks(st.networks || this.env.NETWORK || "wechat"),
-      allowSend: !!st.allowSend,
+      allowedChats: Array.isArray(st.allowedChats) ? st.allowedChats.filter(id => typeof id === "string") : [],
+      allowSend: this.env.ALLOW_MCP_WRITE === "1" && !!st.allowSend,
+      writeAvailable: this.env.ALLOW_MCP_WRITE === "1",
       // New-message events carry the sender, the text and a few earlier lines,
       // so the assistant can answer without reading the chat first.
       eventText: st.eventText !== false,
@@ -695,16 +701,59 @@ export class BeeperCore {
     };
   }
 
-  async saveSettings({ networks, allowSend, eventText, eventContext }) {
+  async saveSettings({ networks, allowedChats, allowSend, eventText, eventContext }) {
     const old = (await this.storage.get("settings")) || {};
     const ctx = eventContext === undefined ? old.eventContext : Math.min(10, Math.max(0, Number(eventContext) || 0));
     await this.storage.put("settings", {
-      networks: parseNetworks(networks),
-      allowSend: !!allowSend,
+      networks: parseNetworks(networks ?? old.networks ?? this.env.NETWORK ?? "wechat"),
+      allowedChats: allowedChats === undefined ? (Array.isArray(old.allowedChats) ? old.allowedChats : []) : [...new Set(allowedChats.filter(id => typeof id === "string" && id.startsWith("!") && id.length <= 512))],
+      allowSend: this.env.ALLOW_MCP_WRITE === "1" && (allowSend === undefined ? !!old.allowSend : !!allowSend),
       eventText: eventText === undefined ? old.eventText !== false : !!eventText,
       ...(Number.isInteger(ctx) ? { eventContext: ctx } : {}),
     });
-    return this.settings();
+    const settings = await this.settings();
+    // Remove retained plaintext context and queued events for newly forbidden
+    // conversations, including previously issued file download capabilities.
+    const rooms = (await this.storage.get("rooms")) || {};
+    const canRead = id => this.roomAllowed(rooms[id], settings);
+    if (this.storage.list) {
+      for (const k of (await this.storage.list({prefix:"recent:"})).keys())
+        if (!canRead(k.slice("recent:".length))) await this.storage.delete(k);
+    }
+    const queue = await this.storage.get("eventQueue");
+    if (queue) await this.storage.put("eventQueue", queue.filter(q => canRead(q.data?.chat_id)));
+    const downloads = await this.storage.get("downloads");
+    if (downloads) await this.storage.put("downloads", Object.fromEntries(Object.entries(downloads).filter(([, v]) => canRead(v.chatId))));
+    return settings;
+  }
+
+  // Owner-selected grants are deny-by-default. Network filtering is an additional
+  // restriction, never a substitute for the room grant.
+  roomAllowed(room, settings) {
+    return !!room && Array.isArray(settings.allowedChats) && settings.allowedChats.includes(room.id) && isNetwork(room, settings.networks);
+  }
+
+  async allowedRoomId(chatId, { fresh = false } = {}) {
+    if (fresh) { this.storage.forget("settings"); this.storage.forget("rooms"); }
+    const settings = await this.settings();
+    const rooms = (await this.storage.get("rooms")) || {};
+    return this.roomAllowed(rooms[chatId], settings);
+  }
+
+  // Only authenticated owner setup calls this; never exposed through MCP.
+  async ownerRooms() {
+    const rooms = (await this.storage.get("rooms")) || {};
+    return Object.values(rooms).map(r => ({ id: r.id, name: r.name || r.alias || r.id, network: networkKey(r) }));
+  }
+
+  async scopedStatus() {
+    const st = await this.status();
+    const settings = await this.settings();
+    const rooms = (await this.storage.get("rooms")) || {};
+    return { loggedIn: st.loggedIn, deviceCrossSigned: st.deviceCrossSigned,
+      keyBackupConnected: st.keyBackupConnected, allowedNetworks: st.allowedNetworks,
+      allowedChats: Object.values(rooms).filter(r => this.roomAllowed(r, settings)).length,
+      sendingEnabled: st.sendingEnabled, realtimeListener: st.realtimeListener };
   }
 
   // The chat a tool call names, if the settings allow touching it.
@@ -717,7 +766,8 @@ export class BeeperCore {
     const room = rooms[chatId];
     if (!room) throw new Error("unknown chat_id — call list_chats first");
     if (!isNetwork(room, settings.networks))
-      throw new Error(`this chat's network (${networkKey(room)}) is not turned on in the plugin's settings`);
+      throw new Error("this chat's network is not turned on in the plugin's settings");
+    if (!this.roomAllowed(room, settings)) throw new Error("this chat is not allowed by owner");
     return { room, rooms, settings };
   }
 
@@ -730,7 +780,7 @@ export class BeeperCore {
       throw new Error(`the ${want} network is not turned on in the plugin's settings`);
     const n = Math.min(Math.max(1, limit), 100);
     let rooms = Object.values((await this.storage.get("rooms")) || {})
-      .filter((r) => isNetwork(r, settings.networks) && (!want || networkKey(r) === want))
+      .filter((r) => this.roomAllowed(r, settings) && (!want || networkKey(r) === want))
       .sort((a, b) => (b.lastTs || 0) - (a.lastTs || 0));
     if (unreadOnly) rooms = rooms.filter((r) => r.markedUnread || unreadState(r) !== 0);
     else rooms = rooms.slice(0, n);
@@ -912,7 +962,7 @@ export class BeeperCore {
     if (chatId) targets = [(await this.chat(chatId)).room];
     else
       targets = Object.values((await this.storage.get("rooms")) || {})
-        .filter((r) => isNetwork(r, settings.networks))
+        .filter((r) => this.roomAllowed(r, settings))
         .sort((a, b) => (b.lastTs || 0) - (a.lastTs || 0))
         .slice(0, SEARCH_CHATS);
     const perChat = chatId ? SEARCH_ONE_CHAT : SEARCH_PER_CHAT;
@@ -1032,7 +1082,7 @@ export class BeeperCore {
   async download(token) {
     const links = (await this.storage.get("downloads")) || {};
     const l = links[token];
-    if (!l || l.exp <= Date.now()) return { status: 404 };
+    if (!l || l.exp <= Date.now() || !(await this.allowedRoomId(l.chatId, {fresh:true}))) return { status: 404 };
     const mx = await this.matrix();
     const e2ee = await this.e2ee();
     const ev = await this.getEvent(mx, l.chatId, l.messageId);

@@ -208,6 +208,7 @@ export async function subscribe(core, params = {}) {
     const ok = settings.networks.includes("*") || settings.networks.includes(args.network.toLowerCase());
     if (!ok) throw invalid(`the ${args.network} network is not turned on in the plugin's settings`);
   }
+  if (args.chat_id && !(await core.allowedRoomId(args.chat_id))) throw invalid("this chat is not allowed by owner");
   const id = await subscriptionId(name, args, url);
   let ttl = DEFAULT_TTL_MS;
   if (params.ttlMs === null) ttl = MAX_TTL_MS;
@@ -256,6 +257,7 @@ export async function enqueueMessages(core, messages) {
   const queue = (await core.storage.get("eventQueue")) || [];
   let added = 0;
   for (const m of messages) {
+    if (!(await core.allowedRoomId(m.chat_id))) continue;
     for (const s of subs) {
       if (s.arguments.chat_id && s.arguments.chat_id !== m.chat_id) continue;
       if (s.name === "wechat.message.received" && m.network !== "wechat") continue;
@@ -306,7 +308,7 @@ export async function deliverEvents(core) {
     due.map(async (q) => {
       const key = `${q.eventId}|${q.subId}`;
       const sub = subs[q.subId];
-      if (!sub || sub.expiresAt < now) return remove.add(key);
+      if (!sub || sub.expiresAt < now || !(await core.allowedRoomId(q.data.chat_id, {fresh:true}))) return remove.add(key);
       const body = JSON.stringify({ eventId: q.eventId, name: q.name, timestamp: q.data.timestamp, data: q.data, cursor: null });
       let status = 0;
       try {

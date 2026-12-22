@@ -45,6 +45,7 @@ async function readyCore(world) {
   await core.loginStart(EMAIL);
   await core.loginCode(LOGIN_CODE);
   await core.useRecoveryCode(world.recoveryKey);
+  await core.saveSettings({ allowedChats: [WX_ROOM] });
   await core.listChats();
   return core;
 }
@@ -139,7 +140,7 @@ test("MCP events: subscribe, signed delivery of new incoming messages only, retr
 
     // A chat filter on another chat gets nothing from this chat.
     const waOnly = await rpc(core, "events/subscribe", { name: "message.received", arguments: { chat_id: WA_ROOM }, delivery: { mode: "webhook", url: rx.url, secret } });
-    assert.ok(waOnly.result.id);
+    assert.equal(waOnly.error.code, -32602);
     const before = rx.got.length;
     world.bridgeSends("第五条");
     await core.cronTick();

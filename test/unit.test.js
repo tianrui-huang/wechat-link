@@ -63,6 +63,7 @@ test("full flow against a fake Beeper: login, verify, decrypt old (backup) and n
     assert.equal(Object.keys(world.server.otks).length, 5, "one-time keys uploaded");
     assert.equal(Object.keys(world.server.fallback).length, 1, "fallback key uploaded");
 
+    await core.saveSettings({ allowedChats: [WX_ROOM, WA_ROOM] });
     // Before the recovery code: list works, old message cannot be decrypted.
     const { chats } = await core.listChats();
     assert.deepEqual(chats.map((c) => c.chat_id), [WX_ROOM], "only WeChat chats are listed");
@@ -241,11 +242,12 @@ test("send_file looks like a browser to the file host and explains refusals", as
 });
 
 async function readyCore(world, extraEnv = {}) {
-  const env = { BEEPER_API_URL: world.url, HOMESERVER_URL: world.url, NETWORK: "wechat", ALLOW_HTTP_FETCH: "1", ...extraEnv };
+  const env = { BEEPER_API_URL: world.url, HOMESERVER_URL: world.url, NETWORK: "wechat", ALLOW_MCP_WRITE: "1", ALLOW_HTTP_FETCH: "1", ...extraEnv };
   const core = new BeeperCore({ storage: new MemoryStorage(), env });
   await core.loginStart(EMAIL);
   await core.loginCode(LOGIN_CODE);
   await core.useRecoveryCode(world.recoveryKey);
+  await core.saveSettings({ allowedChats: [WX_ROOM, WA_ROOM] });
   return core;
 }
 
@@ -384,4 +386,33 @@ test("claim code: a missing, short or placeholder CLAIM_CODE can't claim the Wor
   assert.equal(await core.claim(" right-code-123456 ", "right-code-123456", "a-long-password"), true);
   assert.match(setupPage({ claimed: false, claimReady: false }), /CLAIM_CODE/);
   assert.match(setupPage({ claimed: false, claimReady: true, claimCode: "abc" }), /name="claim" type="password" autocomplete="off" value="abc"/);
+});
+
+test("owner room allowlist is fail-closed and gates all same-network reads and old download tokens", async () => {
+  const world = await createWorld();
+  try {
+    const core = new BeeperCore({ storage: new MemoryStorage(), env: { BEEPER_API_URL: world.url, HOMESERVER_URL: world.url, NETWORK: "wechat" } });
+    // New installation (no saved grants).
+    await core.storage.delete("settings");
+    await core.loginStart(EMAIL);
+    await core.loginCode(LOGIN_CODE);
+    await core.useRecoveryCode(world.recoveryKey);
+    assert.deepEqual((await core.listChats()).chats, []);
+    await assert.rejects(core.getMessages({ chatId: WX_ROOM }), /not allowed/);
+    const rooms = await core.storage.get("rooms");
+    rooms[WA_ROOM].network = "wechat"; // a second same-network room, not just a network check
+    await core.storage.put("rooms", rooms);
+    await core.saveSettings({ networks: ["wechat"], allowedChats: [WX_ROOM], allowSend: false });
+    assert.deepEqual((await core.listChats()).chats.map(c => c.chat_id), [WX_ROOM]);
+    assert.ok((await core.getMessages({ chatId: WX_ROOM })).messages.length);
+    await assert.rejects(core.getMessages({ chatId: WA_ROOM }), /not allowed/);
+    await assert.rejects(core.searchMessages({ chatId: WA_ROOM, query: "anything" }), /not allowed/);
+    await assert.rejects(core.getAttachment({ chatId: WA_ROOM, messageId: "any" }), /not allowed/);
+    assert.ok((await core.searchMessages({ query: "消息" })).matches.every(m => m.chat_id === WX_ROOM));
+    await assert.rejects(core.markRead({ chatId: WX_ROOM }), /turned off/);
+    await core.storage.put("downloads", { stale: { chatId: WA_ROOM, messageId: "not-a-real-id", exp: Date.now()+60000 } });
+    assert.deepEqual(await core.download("stale"), { status: 404 });
+    await core.saveSettings({ networks: ["wechat"], allowedChats: [] });
+    assert.deepEqual((await core.listChats()).chats, []);
+  } finally { await world.close(); }
 });

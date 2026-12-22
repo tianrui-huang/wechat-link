@@ -73,7 +73,7 @@ async function handleSetup(request, core, url, claimCode) {
 
   if (request.method === "GET") {
     if (!claimed) return html({ claimed: false, claimReady: claimCodeUsable(claimCode), claimCode: url.searchParams.get("claim") || "" });
-    return html({ status: await core.status() });
+    return html({ status: {} });
   }
   if (request.method !== "POST") return new Response("method not allowed", { status: 405 });
   const form = await request.formData();
@@ -90,7 +90,7 @@ async function handleSetup(request, core, url, claimCode) {
 
   const gate = await core.setupGate(await core.checkSetupPassword(form.get("setup_password")));
   if (!gate.ok)
-    return html({ status: await core.status(), error: gate.locked ? "密码错误次数太多，已锁定 1 小时。" : "设置密码不对。" }, 403);
+    return html({ status: {}, error: gate.locked ? "密码错误次数太多，已锁定 1 小时。" : "设置密码不对。" }, 403);
 
   try {
     let message;
@@ -113,15 +113,26 @@ async function handleSetup(request, core, url, claimCode) {
       case "connector":
         connectorUrl = `${url.origin}/mcp/${await core.mcpToken()}`;
         break;
+      case "rooms":
+        message = "请勾选要授权给 AI 的对话（不勾选即拒绝）。";
+        break;
+      case "room_access": {
+        const chosen = form.getAll("chat_id").map(String);
+        const known = new Set((await core.ownerRooms()).map(r => r.id));
+        if (chosen.some(id => !known.has(id))) throw new Error("包含未知对话，未修改授权");
+        await core.locked(() => core.saveSettings({ allowedChats: chosen }));
+        message = `已保存 ${chosen.length} 个对话的白名单。未选择的对话拒绝访问。`;
+        break;
+      }
       case "settings": {
         const nets = form.getAll("network").map(String);
         if (!nets.length) throw new Error("至少选一个网络");
-        const st = await core.saveSettings({
+        const st = await core.locked(() => core.saveSettings({
           networks: nets.includes("*") ? ["*"] : nets,
           allowSend: form.get("allow_send") === "1",
           eventText: form.get("event_text") === "1",
           eventContext: form.get("event_context") ?? undefined,
-        });
+        }));
         message = `已保存：能用的网络 ${st.networks.includes("*") ? "全部" : st.networks.map(netLabel).join("、")}；发送${st.allowSend ? "已允许" : "未允许（只能读）"}；通知${st.eventText ? `带消息内容和前 ${st.eventContext} 句` : "只带编号"}。`;
         break;
       }
@@ -137,7 +148,12 @@ async function handleSetup(request, core, url, claimCode) {
       default:
         throw new Error("unknown action");
     }
-    return html({ status: await core.status(), message, connectorUrl });
+    const status = await core.status();
+    if (form.get("action") === "rooms" || form.get("action") === "room_access") {
+      status.ownerRooms = await core.ownerRooms();
+      status.allowedChats = (await core.settings()).allowedChats;
+    }
+    return html({ status, message, connectorUrl });
   } catch (err) {
     return html({ status: await core.status(), error: err.message }, 400);
   }

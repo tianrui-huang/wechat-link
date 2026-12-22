@@ -26,7 +26,7 @@ const proc = spawn(
   "npx",
   [
     "wrangler", "dev", "--port", String(PORT), "--ip", "127.0.0.1", "--persist-to", persist, "--test-scheduled",
-    "--var", `HOMESERVER_URL:${world.url}`, "--var", `BEEPER_API_URL:${world.url}`, "--var", "ALLOW_HTTP_FETCH:1",
+    "--var", `HOMESERVER_URL:${world.url}`, "--var", `BEEPER_API_URL:${world.url}`, "--var", "ALLOW_HTTP_FETCH:1", "--var", "ALLOW_MCP_WRITE:1",
     "--var", `CLAIM_CODE:${CLAIM_CODE}`,
     "-c", MODE === "src" ? "wrangler.toml" : "test/wrangler.dist.toml",
   ],
@@ -134,6 +134,9 @@ try {
   console.log("recovery:", s.text);
   assert.ok(world.server.deviceSignatureVerified);
 
+  assert.deepEqual((await tool("list_chats")).chats, [], "no grants by default");
+  s = await setup({ action: "room_access", chat_id: [WX_ROOM] });
+  assert.equal(s.kind, "msg", s.text);
   world.bridgeSends("来自 Workers 的测试消息");
   const chats = await tool("list_chats");
   assert.deepEqual(chats.chats.map((c) => c.chat_id), [WX_ROOM]);
@@ -152,8 +155,8 @@ try {
   s = await setup({ action: "settings", network: ["wechat"], allow_send: "1" });
   assert.equal(s.kind, "msg", s.text);
   console.log("settings:", s.text);
-  const page = await (await fetch(base + "/setup")).text();
-  assert.ok(page.includes("第 5 步") && page.includes("已允许发送"));
+  const roomPage = await setup({ action: "rooms" });
+  assert.ok(roomPage.text.includes("请勾选"));
 
   const incoming = msgs.messages.at(-1);
   const sent = await tool("send_message", { chat_id: WX_ROOM, text: "Worker 发出的回复", reply_to: incoming.id });

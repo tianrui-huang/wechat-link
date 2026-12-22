@@ -56,8 +56,7 @@ function settingsForm(st, pw) {
 <p>助手能看到哪些网络的聊天：</p>
 ${boxes}
 <label class="row"><input type="checkbox" name="network" value="*"${all ? " checked" : ""}> 全部网络（包括以后新加的）</label>
-<label class="row"><input type="checkbox" name="allow_send" value="1"${st.sendingEnabled ? " checked" : ""}> 允许助手用你的名义发消息、发图片、加表情回应、撤回和标已读</label>
-<small>不勾就只能读。勾上后，接入的助手可以直接发送，发不发、发给谁由助手那边的设置和提示决定。</small>
+${st.writeAvailable ? `<label class="row"><input type="checkbox" name="allow_send" value="1"${st.sendingEnabled ? " checked" : ""}> 允许助手用你的名义发消息、发图片、加表情回应、撤回和标已读</label>` : "<p>只读部署：写操作已在服务器端禁用。</p>"}
 <label class="row"><input type="checkbox" name="event_text" value="1"${st.eventText !== false ? " checked" : ""}> 新消息通知里直接带上发信人和消息内容（助手不用再读一遍聊天，回复更快）</label>
 <label class="row">通知里附带前面几句：<select name="event_context">${[0, 3, 5, 10]
     .map((n) => `<option value="${n}"${(st.eventContext ?? 5) === n ? " selected" : ""}>${n} 句</option>`)
@@ -98,6 +97,15 @@ ${row(st.sendingEnabled, st.sendingEnabled ? "已允许发送（发消息、回�
 <h2>第 4 步：拿插件地址</h2>${pw}<button>显示插件地址</button></form>
 
 ${settingsForm(st, pw)}
+
+<form method="post"><input type="hidden" name="action" value="rooms">
+<h2>对话权限白名单（默认拒绝）</h2>${pw}
+<p>先登录并同步一次，再点击查看对话清单。仅选中的对话可用于 MCP 查询、附件和消息推送。</p>
+<button>查看并选择对话</button></form>
+${Array.isArray(st.ownerRooms) ? `<form method="post"><input type="hidden" name="action" value="room_access">${pw}
+<h3>授权对话</h3>
+${st.ownerRooms.map(r => `<label class="row"><input type="checkbox" name="chat_id" value="${esc(r.id)}"${(st.allowedChats || []).includes(r.id) ? " checked" : ""}> ${esc(r.name)} (${esc(netLabel(r.network))}) <small>${esc(r.id)}</small></label>`).join("")}
+<button>保存白名单</button></form>` : ""}
 
 <form method="post"><input type="hidden" name="action" value="sync">
 <h2>测试：同步一次</h2>${pw}<button>同步</button></form>

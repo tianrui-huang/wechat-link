@@ -2,7 +2,14 @@
 
 把 Beeper 里的微信（以及 WhatsApp、Telegram 等其他聊天）接给 Claude、ChatGPT 等 AI 助手。插件是一个远程 MCP 服务器，跑在你自己的 Cloudflare Workers 免费账号上：不用租服务器，也不用电脑一直开着。
 
-[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/zaidiqiu/wechat-link)
+> **单群权限隔离版（room-allowlist）**：本版默认禁止所有聊天读取及所有写操作。请部署本分支，不要使用原项目的一键部署链接或原版发布包。以下保留原项目的说明作为参考，权限以本节为准。
+>
+> 1. 使用本分支的代码运行 `npm run setup`，完成原有 Beeper 登录、验证及同步。
+> 2. 在 `/setup` 输入管理密码，点“查看并选择对话”，只勾选你愿意授权的群，再输入管理密码保存。未选任何对话时没有聊天访问权限。
+> 3. 选择的网络和对话白名单必须同时满足；聊天列表、读取、搜索、附件下载、事件推送（包括重试）都受限制。无需靠提示词维持隔离。
+> 4. 本版默认不暴露或执行写操作；只有 Worker 所有者主动设置 `ALLOW_MCP_WRITE=1` 且在设置页开启发送时才允许（此方案无需开启）。
+>
+> **边界：**Beeper Cloud 及 Worker 仍作为整个账号的设备，同步账号元数据与加密密钥；白名单限制的是 MCP 能读取的内容，不是 Beeper 上游账号级授权。已传出的信息无法撤回。请先在测试账号验证，不要直接接入主账号。
 
 English: [README.en.md](README.en.md) · 许可证：[MIT](LICENSE)
 
@@ -100,7 +107,8 @@ flowchart LR
 ### 方法二：命令行一键脚本（适合想自己改代码的人）
 
 ```bash
-git clone https://github.com/zaidiqiu/wechat-link.git
+git clone <你的 fork 地址>
+ git switch room-allowlist
 cd wechat-link
 npm install
 npm run setup
