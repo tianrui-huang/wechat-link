@@ -60,9 +60,9 @@ flowchart LR
 Copy the entire prompt below into an AI assistant that can run commands on your computer, such as Codex or Claude Code. It will follow Method 2 (CLI); you sign in to Cloudflare and approve authorization in your browser.
 
 ```text
-Please deploy the open-source project wechat-link on this computer: https://github.com/zaidiqiu/wechat-link . Read the Deploy section of the repository README first, then follow Method 2 (CLI script). Use your judgment for anything the README does not cover, and only ask me if you can't proceed.
+Please deploy the room-allowlist branch of wechat-link on this computer: https://github.com/tianrui-huang/wechat-link (branch: room-allowlist). Read the Deploy section of the repository README first, then follow Method 2 (CLI script). Make sure you switch to the room-allowlist branch before deploying; do not deploy upstream main. Use your judgment for anything the README does not cover, and only ask me if you can't proceed.
 
-1. Check for Node.js (20 or newer) and Git, and install them if missing. Clone the repository into a new folder and run npm install.
+1. Check for Node.js (20 or newer) and Git, and install them if missing. Clone the repository into a new folder, enter it, switch to the room-allowlist branch (git switch room-allowlist), and run npm install.
 2. Before deploying, check whether my Cloudflare account already has a Worker named wechat-link. If not yet authorized, follow the sign-in instructions in step 3 first, then return to this check. If the Worker exists, stop and ask whether to update it or use different names (npm run setup -- <Worker name> <database name>).
 3. Once the deployment target is confirmed, run npm run setup (pass both names if using different ones). When signing in to Cloudflare:
    - If I don't have an account, open https://dash.cloudflare.com/sign-up so I can register. Wait until I say I'm done.
@@ -100,9 +100,9 @@ All three methods provide the same core features. They differ in prerequisites, 
 ### Method 2: CLI script (for changing the code)
 
 ```bash
-git clone <your fork URL>
-git switch room-allowlist
+git clone https://github.com/tianrui-huang/wechat-link.git
 cd wechat-link
+git switch room-allowlist
 npm install
 npm run setup
 ```
@@ -121,7 +121,7 @@ For manual deployment, run `npx wrangler login`, `npx wrangler deploy` (the firs
 
 ### Method 3: Browser only (nothing to install, no real-time notifications)
 
-1. Get the standalone `worker.js` from Releases, or run `npm install && npm run build:worker` on a computer with Node.js to generate `dist/worker.js`.
+1. Build the standalone `worker.js` from this `room-allowlist` branch: clone the fork, switch to `room-allowlist`, and run `npm install && npm run build:worker` on a computer with Node.js to generate `dist/worker.js` (do **not** download upstream Releases, which lack the room allowlist).
 2. In the Cloudflare dashboard, go to **Storage & databases → D1 → Create** and name the database `wechat-link`.
 3. Under **Workers & Pages → Create**, choose the Hello World template, name the Worker `wechat-link` and deploy.
 4. Click **Edit code**. Replace the entire `worker.js` with the file from step 1, then click **Deploy**.

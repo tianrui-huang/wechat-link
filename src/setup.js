@@ -2,7 +2,7 @@
 // straight to the user's own Worker; nothing is shown back.
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
-export function setupPage({ status, message, error, claimed = true, claimReady = true, claimCode = "", connectorUrl }) {
+export function setupPage({ status, message, error, claimed = true, claimReady = true, claimCode = "", connectorUrl, authenticated = false }) {
   const st = status || {};
   const row = (ok, label) => `<li>${ok ? "✅" : "⬜"} ${esc(label)}</li>`;
   const pw = `<label>设置密码<input name="setup_password" type="password" autocomplete="current-password" required></label>`;
@@ -19,7 +19,7 @@ ${claimReady ? "" : `<p class="err">这个 Worker 还没有设置认领码。请
   }
   return page(`${message ? `<p class="msg">${esc(message)}</p>` : ""}${error ? `<p class="err">${esc(error)}</p>` : ""}
 ${connectorUrl ? `<div class="msg"><p>把下面这个地址填到 AI 助手的自定义 MCP 连接器里（Claude、ChatGPT 的填法见 README，不用填 OAuth）。它就是读写你聊天的钥匙，不要发给别人：</p><p><code>${esc(connectorUrl)}</code></p></div>` : ""}
-${FORMS(st, pw, row)}`);
+${FORMS(st, pw, row, authenticated)}`);
 }
 
 function page(body) {
@@ -30,7 +30,7 @@ function page(body) {
 body{font:16px/1.5 system-ui,sans-serif;max-width:640px;margin:2rem auto;padding:0 1rem;color:#222}
 form{border:1px solid #ddd;border-radius:10px;padding:1rem;margin:1rem 0}
 label{display:block;margin:.5rem 0}input{display:block;width:100%;padding:.5rem;margin-top:.25rem;box-sizing:border-box}
-button{padding:.5rem 1rem;margin-top:.5rem}.msg{background:#eef8ee;padding:.75rem;border-radius:8px}.err{background:#fdecec;padding:.75rem;border-radius:8px}
+button{padding:.5rem 1rem;margin-top:.5rem}.msg{background:#eef8ee;padding:.75rem;border-radius:8px}.err{background:#fdecec;padding:.75rem;border-radius:8px}.note{background:#f5f5f5;padding:.75rem;border-radius:8px;color:#444}
 label.row{display:flex;gap:.5rem;align-items:center}label.row input{display:inline;width:auto;margin:0}small{color:#666}code{word-break:break-all;user-select:all;background:#fff;padding:.25rem}
 </style></head><body>
 ${body}
@@ -64,17 +64,41 @@ ${st.writeAvailable ? `<label class="row"><input type="checkbox" name="allow_sen
 <button>保存</button></form>`;
 }
 
-function FORMS(st, pw, row) {
-  return `<h1>Beeper 聊天插件设置（微信等）</h1>
-<h2>当前状态</h2><ul>
+function formatLastTs(ts) {
+  if (!ts) return "";
+  try {
+    return new Date(ts).toISOString().slice(0, 16).replace("T", " ") + " UTC";
+  } catch {
+    return "";
+  }
+}
+
+function FORMS(st, pw, row, authenticated) {
+  const statusBlock = authenticated
+    ? `<ul>
 ${row(st.loggedIn, `已登录 Beeper${st.userId ? "：" + st.userId : ""}`)}
 ${row(st.deviceCrossSigned, "这台设备已用恢复码验证")}
 ${row(st.keyBackupConnected, "已连上密钥备份（能读以前的消息）")}
-<li>已知聊天：${esc(st.knownChats ?? 0)}，其中微信：${esc(st.knownWechatChats ?? 0)}</li>
+<li>已知聊天：${esc(st.knownChats ?? 0)}，其中微信：${esc(st.knownWechatChats ?? 0)}；<strong>已授权给 AI 的对话：${esc(st.allowedChatsCount ?? 0)} 个</strong></li>
 <li>助手能用的网络：${esc((st.allowedNetworks || ["wechat"]).map((n) => (n === "*" ? "全部" : netLabel(n))).join("、"))}</li>
 ${row(st.sendingEnabled, st.sendingEnabled ? "已允许发送（发消息、回应、撤回、标已读）" : "还没允许发送（现在只能读）")}
 <li>新消息通知：${(st.eventSubscriptions || []).length ? esc(st.eventSubscriptions.map((x) => x.host + "（" + x.name + "）").join("、")) + `，待发 ${esc(st.eventsWaiting ?? 0)} 条` : "没有助手订阅"}；${st.realtimeListener ? "即时通知已开（几秒内发出）" : "即时通知没开（每分钟发一次）"}</li>
-</ul>
+</ul>`
+    : `<p class="note">为保护隐私，未输入设置密码前不显示当前登录状态、聊天数量和白名单。输入密码提交下方任一表单（例如「查看并选择对话」或「同步一次」）后会显示真实状态。</p>`;
+
+  const roomList = Array.isArray(st.ownerRooms)
+    ? `<form method="post"><input type="hidden" name="action" value="room_access">${pw}
+<h3>授权对话（按最近活跃时间倒序，共 ${esc(st.ownerRooms.length)} 个）</h3>
+${st.ownerRooms.length ? st.ownerRooms.map((r) => {
+  const time = formatLastTs(r.lastTs);
+  const netNote = r.networkEnabled === false ? " · 该网络当前未启用" : "";
+  return `<label class="row"><input type="checkbox" name="chat_id" value="${esc(r.id)}"${(st.allowedChats || []).includes(r.id) ? " checked" : ""}> <span>${esc(r.name)} (${esc(netLabel(r.network))}${esc(netNote)}) ${time ? `<small>${esc(time)}</small> ` : ""}<small>${esc(r.id)}</small></span></label>`;
+}).join("") : "<p>暂无已同步对话，请先点击上方的「同步一次」。</p>"}
+<button>保存白名单</button></form>`
+    : "";
+
+  return `<h1>Beeper 聊天插件设置（微信等）</h1>
+<h2>当前状态</h2>${statusBlock}
 
 <form method="post"><input type="hidden" name="action" value="email">
 <h2>第 1 步：发登录验证码</h2>${pw}
@@ -98,17 +122,21 @@ ${row(st.sendingEnabled, st.sendingEnabled ? "已允许发送（发消息、回�
 
 ${settingsForm(st, pw)}
 
-<form method="post"><input type="hidden" name="action" value="rooms">
-<h2>对话权限白名单（默认拒绝）</h2>${pw}
-<p>先登录并同步一次，再点击查看对话清单。仅选中的对话可用于 MCP 查询、附件和消息推送。</p>
-<button>查看并选择对话</button></form>
-${Array.isArray(st.ownerRooms) ? `<form method="post"><input type="hidden" name="action" value="room_access">${pw}
-<h3>授权对话</h3>
-${st.ownerRooms.map(r => `<label class="row"><input type="checkbox" name="chat_id" value="${esc(r.id)}"${(st.allowedChats || []).includes(r.id) ? " checked" : ""}> ${esc(r.name)} (${esc(netLabel(r.network))}) <small>${esc(r.id)}</small></label>`).join("")}
-<button>保存白名单</button></form>` : ""}
-
 <form method="post"><input type="hidden" name="action" value="sync">
-<h2>测试：同步一次</h2>${pw}<button>同步</button></form>
+<h2>第 6 步：同步对话列表</h2>${pw}
+<p>首次配置或有新群/新聊天时，先点这里同步一次，再去下面勾选要授权的对话。</p>
+<button>同步一次</button></form>
+
+<form method="post"><input type="hidden" name="action" value="rooms">
+<h2>第 7 步：对话权限白名单（默认拒绝）</h2>${pw}
+<p>点击查看当前已同步的对话清单。仅选中的对话（且所属网络已开启）可用于 MCP 查询、附件和消息推送。</p>
+<button>查看并选择对话</button></form>
+${roomList}
+
+<form method="post"><input type="hidden" name="action" value="clear_subs">
+<h2>清空新消息订阅</h2>${pw}
+<p>立即撤销所有 AI 助手的新消息 Webhook 订阅并清空待发队列（不影响登录状态）。</p>
+<button>清空所有订阅</button></form>
 
 <form method="post"><input type="hidden" name="action" value="logout">
 <h2>退出并清空</h2>${pw}<button>退出登录并删除这台设备的密钥</button></form>`;

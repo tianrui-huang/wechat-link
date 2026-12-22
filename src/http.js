@@ -73,7 +73,7 @@ async function handleSetup(request, core, url, claimCode) {
 
   if (request.method === "GET") {
     if (!claimed) return html({ claimed: false, claimReady: claimCodeUsable(claimCode), claimCode: url.searchParams.get("claim") || "" });
-    return html({ status: {} });
+    return html({ status: {}, authenticated: false });
   }
   if (request.method !== "POST") return new Response("method not allowed", { status: 405 });
   const form = await request.formData();
@@ -82,7 +82,7 @@ async function handleSetup(request, core, url, claimCode) {
     try {
       if (form.get("new_password") !== form.get("new_password2")) throw new Error("两次输入的密码不一样");
       await core.claim(form.get("claim"), claimCode, String(form.get("new_password") || ""));
-      return html({ status: await core.status(), message: "设置密码已设好。下面按第 1 到第 5 步走。" });
+      return html({ status: await core.status(), authenticated: true, message: "设置密码已设好。下面按第 1 到第 5 步走。" });
     } catch (err) {
       return html({ claimed: false, claimReady: claimCodeUsable(claimCode), claimCode: String(form.get("claim") || ""), error: err.message }, 400);
     }
@@ -90,7 +90,7 @@ async function handleSetup(request, core, url, claimCode) {
 
   const gate = await core.setupGate(await core.checkSetupPassword(form.get("setup_password")));
   if (!gate.ok)
-    return html({ status: {}, error: gate.locked ? "密码错误次数太多，已锁定 1 小时。" : "设置密码不对。" }, 403);
+    return html({ status: {}, authenticated: false, error: gate.locked ? "密码错误次数太多，已锁定 1 小时。" : "设置密码不对。" }, 403);
 
   try {
     let message;
@@ -118,12 +118,18 @@ async function handleSetup(request, core, url, claimCode) {
         break;
       case "room_access": {
         const chosen = form.getAll("chat_id").map(String);
-        const known = new Set((await core.ownerRooms()).map(r => r.id));
-        if (chosen.some(id => !known.has(id))) throw new Error("包含未知对话，未修改授权");
-        await core.locked(() => core.saveSettings({ allowedChats: chosen }));
+        await core.locked(async () => {
+          const known = new Set((await core.ownerRooms()).map(r => r.id));
+          if (chosen.some(id => !known.has(id))) throw new Error("包含未知对话，未修改授权");
+          await core.saveSettings({ allowedChats: chosen });
+        });
         message = `已保存 ${chosen.length} 个对话的白名单。未选择的对话拒绝访问。`;
         break;
       }
+      case "clear_subs":
+        await core.locked(() => core.clearEventSubscriptions());
+        message = "已清空所有新消息订阅和待发队列。";
+        break;
       case "settings": {
         const nets = form.getAll("network").map(String);
         if (!nets.length) throw new Error("至少选一个网络");
@@ -153,8 +159,8 @@ async function handleSetup(request, core, url, claimCode) {
       status.ownerRooms = await core.ownerRooms();
       status.allowedChats = (await core.settings()).allowedChats;
     }
-    return html({ status, message, connectorUrl });
+    return html({ status, authenticated: true, message, connectorUrl });
   } catch (err) {
-    return html({ status: await core.status(), error: err.message }, 400);
+    return html({ status: await core.status(), authenticated: true, error: err.message }, 400);
   }
 }

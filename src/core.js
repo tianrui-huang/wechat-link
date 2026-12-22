@@ -269,6 +269,7 @@ export class BeeperCore {
       keyBackupConnected: !!backup,
       knownChats: list.length,
       knownWechatChats: list.filter((r) => networkKey(r) === "wechat").length,
+      allowedChatsCount: list.filter((r) => this.roomAllowed(r, settings)).length,
       networksSeen: Object.values(byNetwork).sort((a, b) => b.chats - a.chats),
       allowedNetworks: settings.networks,
       sendingEnabled: settings.allowSend,
@@ -460,7 +461,10 @@ export class BeeperCore {
   // assistant is subscribed to new-message events.
   async realtimeWanted() {
     if (!(await this.session())) return false;
-    return hasActiveSubscriptions(await this.storage.get("eventSubs"));
+    if (!hasActiveSubscriptions(await this.storage.get("eventSubs"))) return false;
+    const settings = await this.settings();
+    const rooms = (await this.storage.get("rooms")) || {};
+    return Object.values(rooms).some((r) => this.roomAllowed(r, settings));
   }
 
   // One long-poll: wait up to timeoutMs for anything new, then (under the lock)
@@ -587,13 +591,22 @@ export class BeeperCore {
       rooms[roomId] = room;
     }
     const left = Object.keys(resp.rooms?.leave || {});
-    for (const roomId of left) delete rooms[roomId];
+    for (const roomId of left) {
+      delete rooms[roomId];
+      await this.storage.delete(`recent:${roomId}`);
+    }
     for (const { roomId, room, lines } of roomLines) incoming.push(...(await this.eventPayloads(roomId, room, lines, settings)));
     if (decrypts) await e2ee.flush();
     await this.dropDeviceCaches(resp.device_lists, staleDevices);
     // An empty answer (a long-poll that timed out) changes nothing worth writing.
     const touched = !!(Object.keys(resp.rooms?.join || {}).length || left.length || !since);
     if (touched) await this.storage.put("rooms", rooms);
+    if (left.length) {
+      const curSettings = await this.storage.get("settings");
+      if (Array.isArray(curSettings?.allowedChats) && curSettings.allowedChats.some((id) => left.includes(id))) {
+        await this.saveSettings({ allowedChats: curSettings.allowedChats.filter((id) => !left.includes(id)) });
+      }
+    }
     const events = incoming.length ? await enqueueMessages(this, incoming) : 0;
     if (resp.next_batch !== since) await this.storage.put("nextBatch", resp.next_batch);
     if (!schemaOk) await this.storage.put("syncSchema", SYNC_SCHEMA);
@@ -715,35 +728,67 @@ export class BeeperCore {
     // Remove retained plaintext context and queued events for newly forbidden
     // conversations, including previously issued file download capabilities.
     const rooms = (await this.storage.get("rooms")) || {};
-    const canRead = id => this.roomAllowed(rooms[id], settings);
+    const canRead = (id) => typeof id === "string" && Object.hasOwn(rooms, id) && this.roomAllowed(rooms[id], settings);
     if (this.storage.list) {
       for (const k of (await this.storage.list({prefix:"recent:"})).keys())
         if (!canRead(k.slice("recent:".length))) await this.storage.delete(k);
     }
     const queue = await this.storage.get("eventQueue");
     if (queue) await this.storage.put("eventQueue", queue.filter(q => canRead(q.data?.chat_id)));
+    const subs = await this.storage.get("eventSubs");
+    if (subs) {
+      const hasAllowedRoom = settings.allowedChats.length > 0 && (!Object.keys(rooms).length || Object.values(rooms).some((r) => this.roomAllowed(r, settings)));
+      const keptSubs = Object.fromEntries(
+        Object.entries(subs).filter(([, s]) => {
+          if (!hasAllowedRoom) return false;
+          if (s.arguments?.chat_id && !canRead(s.arguments.chat_id)) return false;
+          if (s.name === "wechat.message.received" && !isNetwork({ network: "wechat" }, settings.networks)) return false;
+          if (s.arguments?.network && !isNetwork({ network: s.arguments.network }, settings.networks)) return false;
+          return true;
+        }),
+      );
+      if (Object.keys(keptSubs).length !== Object.keys(subs).length) await this.storage.put("eventSubs", keptSubs);
+    }
     const downloads = await this.storage.get("downloads");
     if (downloads) await this.storage.put("downloads", Object.fromEntries(Object.entries(downloads).filter(([, v]) => canRead(v.chatId))));
     return settings;
   }
 
+  async clearEventSubscriptions() {
+    await this.storage.delete("eventSubs");
+    await this.storage.delete("eventQueue");
+    if (this.storage.list) {
+      for (const k of (await this.storage.list({ prefix: "recent:" })).keys()) await this.storage.delete(k);
+    }
+  }
+
   // Owner-selected grants are deny-by-default. Network filtering is an additional
   // restriction, never a substitute for the room grant.
   roomAllowed(room, settings) {
-    return !!room && Array.isArray(settings.allowedChats) && settings.allowedChats.includes(room.id) && isNetwork(room, settings.networks);
+    return !!room && typeof room.id === "string" && Array.isArray(settings.allowedChats) && settings.allowedChats.includes(room.id) && isNetwork(room, settings.networks);
   }
 
   async allowedRoomId(chatId, { fresh = false } = {}) {
+    if (typeof chatId !== "string" || !chatId) return false;
     if (fresh) { this.storage.forget("settings"); this.storage.forget("rooms"); }
     const settings = await this.settings();
     const rooms = (await this.storage.get("rooms")) || {};
-    return this.roomAllowed(rooms[chatId], settings);
+    return Object.hasOwn(rooms, chatId) && this.roomAllowed(rooms[chatId], settings);
   }
 
   // Only authenticated owner setup calls this; never exposed through MCP.
   async ownerRooms() {
     const rooms = (await this.storage.get("rooms")) || {};
-    return Object.values(rooms).map(r => ({ id: r.id, name: r.name || r.alias || r.id, network: networkKey(r) }));
+    const settings = await this.settings();
+    return Object.values(rooms)
+      .sort((a, b) => (b.lastTs || 0) - (a.lastTs || 0) || String(a.id).localeCompare(String(b.id)))
+      .map((r) => ({
+        id: r.id,
+        name: r.name || r.alias || r.id,
+        network: networkKey(r),
+        networkEnabled: isNetwork(r, settings.networks),
+        lastTs: r.lastTs || null,
+      }));
   }
 
   async scopedStatus() {
@@ -757,16 +802,19 @@ export class BeeperCore {
   }
 
   // The chat a tool call names, if the settings allow touching it.
+  // Returns the exact same error for unknown, wrong-network, and unapproved IDs
+  // so unauthorized room existence and network membership cannot be probed.
   async chat(chatId, { write = false } = {}) {
     if (typeof chatId !== "string" || !chatId) throw new Error("chat_id is required");
     const settings = await this.settings();
     if (write && !settings.allowSend)
-      throw new Error("Sending is turned off. The owner can turn it on at step 5 of the plugin's /setup page (发送功能没打开，请在设置页第 5 步打开).");
+      throw new Error(
+        settings.writeAvailable
+          ? "Sending is turned off. The owner can turn it on at step 5 of the plugin's /setup page (发送功能没打开，请在设置页第 5 步打开)."
+          : "Sending is turned off on this read-only deployment (只读部署：写操作已在服务器端禁用).",
+      );
     const rooms = (await this.storage.get("rooms")) || {};
-    const room = rooms[chatId];
-    if (!room) throw new Error("unknown chat_id — call list_chats first");
-    if (!isNetwork(room, settings.networks))
-      throw new Error("this chat's network is not turned on in the plugin's settings");
+    const room = Object.hasOwn(rooms, chatId) ? rooms[chatId] : null;
     if (!this.roomAllowed(room, settings)) throw new Error("this chat is not allowed by owner");
     return { room, rooms, settings };
   }
@@ -852,15 +900,7 @@ export class BeeperCore {
 
   async getMessages(args) {
     const synced = await this.syncUnlessFresh();
-    let r;
-    try {
-      r = await this._getMessages(args);
-    } catch (err) {
-      // A chat that appeared moments ago: sync once and look again.
-      if (synced || !/unknown chat_id/.test(err.message)) throw err;
-      await this.sync();
-      return this._getMessages(args);
-    }
+    let r = await this._getMessages(args);
     // A key may be in a to-device message the listener hasn't handled yet.
     if (!synced && r.undecryptable) {
       await this.sync();

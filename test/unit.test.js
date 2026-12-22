@@ -72,8 +72,8 @@ test("full flow against a fake Beeper: login, verify, decrypt old (backup) and n
     let msgs = await core.getMessages({ chatId: WX_ROOM });
     assert.equal(msgs.undecryptable, 1);
 
-    // WhatsApp chats are refused even by id.
-    await assert.rejects(core.getMessages({ chatId: WA_ROOM }), /not turned on/);
+    // WhatsApp chats are refused even by id (without leaking network membership).
+    await assert.rejects(core.getMessages({ chatId: WA_ROOM }), /not allowed/);
 
     // Wrong recovery code is rejected.
     const bogus = (await import("../src/ssss.js")).encodeRecoveryKey(crypto.getRandomValues(new Uint8Array(32)));
@@ -339,7 +339,7 @@ test("sending: off by default, then text, reply, reaction, unsend, mark read, fi
     assert.ok(new Date(page2.messages.at(-1).time) < new Date(page1.messages[0].time));
 
     // 8) other networks only when turned on; the WhatsApp chat is unencrypted
-    await assert.rejects(core2.sendMessage({ chatId: WA_ROOM, text: "hi" }), /not turned on/);
+    await assert.rejects(core2.sendMessage({ chatId: WA_ROOM, text: "hi" }), /not allowed/);
     await core2.saveSettings({ networks: ["wechat", "whatsapp"], allowSend: true });
     assert.deepEqual((await core2.listChats()).chats.map((c) => c.network).sort(), ["wechat", "whatsapp"]);
     await core2.sendMessage({ chatId: WA_ROOM, text: "plain hello" });
